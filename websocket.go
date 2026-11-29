@@ -267,12 +267,24 @@ func (c *wsCmd) start() {
 
 	// Send initial resize message for TTY mode
 	if c.Tty {
+		var stdinFD int
+		hasStdinFD := os.Stdin != nil
+		if hasStdinFD {
+			stdinFD = int(os.Stdin.Fd())
+		}
 		go func() {
-			time.Sleep(10 * time.Millisecond)
-			if term.IsTerminal(int(os.Stdin.Fd())) {
-				if width, height, err := term.GetSize(int(os.Stdin.Fd())); err == nil {
-					c.Resize(uint16(width), uint16(height))
+			timer := time.NewTimer(10 * time.Millisecond)
+			defer timer.Stop()
+
+			select {
+			case <-timer.C:
+				if hasStdinFD && term.IsTerminal(stdinFD) {
+					if width, height, err := term.GetSize(stdinFD); err == nil {
+						_ = c.Resize(uint16(width), uint16(height))
+					}
 				}
+			case <-c.doneChan:
+			case <-c.ctx.Done():
 			}
 		}()
 	}
@@ -687,8 +699,7 @@ func (c *wsCmd) IsDone() bool {
 func (c *wsCmd) Close() error {
 	if c.conn != nil {
 		deadline := time.Now().Add(time.Second)
-		c.conn.SetWriteDeadline(deadline)
-		c.conn.WriteControl(websocket.CloseMessage,
+		_ = c.conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
 			deadline)
 		c.conn.Close()
