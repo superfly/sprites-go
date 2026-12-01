@@ -45,6 +45,9 @@ func TestSignalReturnsSocketWriteFailure(t *testing.T) {
 	}
 	a := newWSAdapter(conn, false)
 	defer a.Close()
+	if cap(a.writeChan) != 0 {
+		t.Fatal("a signal write must hand off directly to the writer")
+	}
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
