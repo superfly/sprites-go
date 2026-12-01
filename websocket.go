@@ -784,6 +784,7 @@ func (a *wsAdapter) WriteControl(msg *ControlMessage) error {
 	if err != nil {
 		return err
 	}
+
 	return a.writeMessage(websocket.TextMessage, data)
 }
 
