@@ -94,10 +94,11 @@ type wsCmd struct {
 
 // wsAdapter wraps a WebSocket connection for terminal communication
 type wsAdapter struct {
-	conn      *websocket.Conn
-	isPTY     bool
-	writeChan chan writeRequest
-	done      chan struct{}
+	conn       *websocket.Conn
+	isPTY      bool
+	writerDone chan struct{}
+	writeChan  chan writeRequest
+	done       chan struct{}
 }
 
 // writeRequest represents a pending write to the WebSocket
@@ -734,10 +735,11 @@ func (c *wsCmd) SessionID() string {
 // newWSAdapter creates a new WebSocket adapter
 func newWSAdapter(conn *websocket.Conn, isPTY bool) *wsAdapter {
 	a := &wsAdapter{
-		conn:      conn,
-		isPTY:     isPTY,
-		writeChan: make(chan writeRequest, 100),
-		done:      make(chan struct{}),
+		conn:       conn,
+		isPTY:      isPTY,
+		writeChan:  make(chan writeRequest),
+		writerDone: make(chan struct{}),
+		done:       make(chan struct{}),
 	}
 	go a.writeLoop()
 
@@ -745,6 +747,7 @@ func newWSAdapter(conn *websocket.Conn, isPTY bool) *wsAdapter {
 }
 
 func (a *wsAdapter) writeLoop() {
+	defer close(a.writerDone)
 	ticker := time.NewTicker(wsPingInterval)
 	defer ticker.Stop()
 
@@ -772,20 +775,7 @@ func (a *wsAdapter) writeLoop() {
 
 // WriteRaw writes raw bytes to the WebSocket
 func (a *wsAdapter) WriteRaw(data []byte) error {
-	result := make(chan error, 1)
-	select {
-	case a.writeChan <- writeRequest{messageType: websocket.BinaryMessage, data: data, result: result}:
-		// Wait for write to complete, but also bail if adapter is closed
-		// (prevents orphan goroutine if Close() is called during a pending write)
-		select {
-		case err := <-result:
-			return err
-		case <-a.done:
-			return errors.New("adapter closed")
-		}
-	case <-a.done:
-		return errors.New("adapter closed")
-	}
+	return a.writeMessage(websocket.BinaryMessage, data)
 }
 
 // WriteControl sends a control message as a JSON text frame
@@ -794,15 +784,19 @@ func (a *wsAdapter) WriteControl(msg *ControlMessage) error {
 	if err != nil {
 		return err
 	}
+
+	return a.writeMessage(websocket.TextMessage, data)
+}
+
+func (a *wsAdapter) writeMessage(messageType int, data []byte) error {
 	result := make(chan error, 1)
 	select {
-	case a.writeChan <- writeRequest{messageType: websocket.TextMessage, data: data, result: result}:
-		select {
-		case err := <-result:
-			return err
-		case <-a.done:
-			return errors.New("adapter closed")
-		}
+	case a.writeChan <- writeRequest{messageType: messageType, data: data, result: result}:
+		// The unbuffered handoff guarantees the writer owns this request.
+		// Even if Close races with the write, the writer returns its result.
+		return <-result
+	case <-a.writerDone:
+		return errors.New("adapter closed")
 	case <-a.done:
 		return errors.New("adapter closed")
 	}
