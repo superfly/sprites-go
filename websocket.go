@@ -66,6 +66,7 @@ type wsCmd struct {
 	readErr      error           // underlying WebSocket read error, if the connection was interrupted
 	capabilities map[string]bool // Server capabilities from X-Sprite-Capabilities header
 	sessionID    string          // Session ID from session_info message
+	requestID    string          // Fly-Request-Id of this exec's own WebSocket upgrade, if it had one
 
 	// IsAttach indicates this is attaching to an existing session.
 	// When true and using control, the client waits for session_info to determine TTY mode.
@@ -243,6 +244,12 @@ func (c *wsCmd) start() {
 
 	c.conn = conn
 
+	// Keep the upgrade's request ID: an exec that fails after this point is
+	// otherwise unfindable on the server side. See ExecError.
+	if resp != nil {
+		c.requestID = sanitizeConnectionDetail(resp.Header.Get("Fly-Request-Id"), c.Request.Header)
+	}
+
 	// Parse capabilities from response header
 	c.capabilities = make(map[string]bool)
 	if resp != nil {
@@ -380,7 +387,7 @@ func (c *wsCmd) waitForSessionInfo() error {
 func (c *wsCmd) Wait() error {
 	select {
 	case <-c.doneChan:
-		return c.readErr
+		return correlate(c.readErr, c.requestID, c.sessionID)
 	case <-c.ctx.Done():
 		return c.ctx.Err()
 	}
