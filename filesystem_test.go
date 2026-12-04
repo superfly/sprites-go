@@ -122,3 +122,61 @@ func TestStatMissing(t *testing.T) {
 		}
 	}
 }
+
+func TestWriteFilePreservesHTTPStatus(t *testing.T) {
+	tests := []struct {
+		name       string
+		statusCode int
+		body       string
+		wantError  string
+	}{
+		{
+			name:       "JSON error",
+			statusCode: http.StatusBadGateway,
+			body:       `{"error":"service unavailable"}`,
+			wantError:  "write /tmp/app.conf: service unavailable",
+		},
+		{
+			name:       "empty error",
+			statusCode: http.StatusServiceUnavailable,
+			wantError:  "write /tmp/app.conf: HTTP 503",
+		},
+		{
+			name:       "permanent error",
+			statusCode: http.StatusBadRequest,
+			body:       `{"error":"invalid path"}`,
+			wantError:  "write /tmp/app.conf: invalid path",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Fly-Request-Id", "fly-123")
+				w.WriteHeader(tt.statusCode)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(srv.Close)
+
+			s := &Sprite{name: "test", client: New("tok", WithBaseURL(srv.URL))}
+			err := s.Filesystem().WriteFile("/tmp/app.conf", []byte("contents"), 0o644)
+			if err == nil {
+				t.Fatal("WriteFile() succeeded, want error")
+			}
+			if err.Error() != tt.wantError {
+				t.Fatalf("WriteFile() error = %q, want %q", err, tt.wantError)
+			}
+
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) {
+				t.Fatalf("WriteFile() error = %T, want wrapped *APIError", err)
+			}
+			if apiErr.StatusCode != tt.statusCode {
+				t.Errorf("APIError.StatusCode = %d, want %d", apiErr.StatusCode, tt.statusCode)
+			}
+			if apiErr.RequestID != "fly-123" {
+				t.Errorf("APIError.RequestID = %q, want %q", apiErr.RequestID, "fly-123")
+			}
+		})
+	}
+}
