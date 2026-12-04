@@ -123,59 +123,114 @@ func TestStatMissing(t *testing.T) {
 	}
 }
 
-func TestWriteFilePreservesHTTPStatus(t *testing.T) {
-	tests := []struct {
+func TestFilesystemErrorsPreserveHTTPStatus(t *testing.T) {
+	const name = "/tmp/app.conf"
+
+	operations := []struct {
+		name string
+		op   string
+		run  func(FS) error
+	}{
+		{name: "stat", op: "stat", run: func(fsys FS) error { _, err := fsys.Stat(name); return err }},
+		{name: "read", op: "read", run: func(fsys FS) error { _, err := fsys.ReadFile(name); return err }},
+		{name: "readdir", op: "readdir", run: func(fsys FS) error { _, err := fsys.ReadDir(name); return err }},
+		{name: "write", op: "write", run: func(fsys FS) error { return fsys.WriteFile(name, []byte("contents"), 0o644) }},
+		{name: "remove", op: "remove", run: func(fsys FS) error { return fsys.Remove(name) }},
+		{name: "rename", op: "rename", run: func(fsys FS) error { return fsys.Rename(name, name+".new") }},
+		{name: "copy", op: "copy", run: func(fsys FS) error { return fsys.Copy(name, name+".copy") }},
+		{name: "chmod", op: "chmod", run: func(fsys FS) error { return fsys.Chmod(name, 0o600) }},
+	}
+
+	responses := []struct {
 		name       string
 		statusCode int
 		body       string
-		wantError  string
+		message    string
 	}{
-		{
-			name:       "JSON error",
-			statusCode: http.StatusBadGateway,
-			body:       `{"error":"service unavailable"}`,
-			wantError:  "write /tmp/app.conf: service unavailable",
-		},
-		{
-			name:       "empty error",
-			statusCode: http.StatusServiceUnavailable,
-			wantError:  "write /tmp/app.conf: HTTP 503",
-		},
-		{
-			name:       "permanent error",
-			statusCode: http.StatusBadRequest,
-			body:       `{"error":"invalid path"}`,
-			wantError:  "write /tmp/app.conf: invalid path",
-		},
+		{name: "JSON error", statusCode: http.StatusBadGateway, body: `{"error":"service unavailable"}`, message: "service unavailable"},
+		{name: "empty error", statusCode: http.StatusServiceUnavailable, message: "HTTP 503"},
+		{name: "malformed error", statusCode: http.StatusInternalServerError, body: "not JSON", message: "HTTP 500"},
+		{name: "empty JSON error", statusCode: http.StatusBadRequest, body: `{}`, message: "HTTP 400"},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, response := range responses {
+		t.Run(response.name, func(t *testing.T) {
+			for _, operation := range operations {
+				t.Run(operation.name, func(t *testing.T) {
+					srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Fly-Request-Id", "fly-123")
+						w.WriteHeader(response.statusCode)
+						_, _ = w.Write([]byte(response.body))
+					}))
+					t.Cleanup(srv.Close)
+
+					s := &Sprite{name: "test", client: New("tok", WithBaseURL(srv.URL))}
+					err := operation.run(s.Filesystem())
+					if err == nil {
+						t.Fatal("filesystem operation succeeded, want error")
+					}
+
+					wantError := operation.op + " " + name + ": " + response.message
+					if err.Error() != wantError {
+						t.Fatalf("filesystem error = %q, want %q", err, wantError)
+					}
+
+					var pathErr *fs.PathError
+					if !errors.As(err, &pathErr) || pathErr.Op != operation.op || pathErr.Path != name {
+						t.Errorf("filesystem error = %#v, want %s PathError for %s", err, operation.op, name)
+					}
+
+					var apiErr *APIError
+					if !errors.As(err, &apiErr) {
+						t.Fatalf("filesystem error = %T, want wrapped *APIError", err)
+					}
+					if apiErr.StatusCode != response.statusCode {
+						t.Errorf("APIError.StatusCode = %d, want %d", apiErr.StatusCode, response.statusCode)
+					}
+					if apiErr.RequestID != "fly-123" {
+						t.Errorf("APIError.RequestID = %q, want %q", apiErr.RequestID, "fly-123")
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestFilesystemNotFoundBehaviorIsUnchanged(t *testing.T) {
+	const name = "/tmp/missing"
+
+	operations := []struct {
+		name string
+		run  func(FS) error
+	}{
+		{name: "open", run: func(fsys FS) error { _, err := fsys.Open(name); return err }},
+		{name: "stat", run: func(fsys FS) error { _, err := fsys.Stat(name); return err }},
+		{name: "read", run: func(fsys FS) error { _, err := fsys.ReadFile(name); return err }},
+		{name: "readdir", run: func(fsys FS) error { _, err := fsys.ReadDir(name); return err }},
+		{name: "remove", run: func(fsys FS) error { return fsys.Remove(name) }},
+		{name: "remove all", run: func(fsys FS) error { return fsys.RemoveAll(name) }},
+		{name: "rename", run: func(fsys FS) error { return fsys.Rename(name, name+".new") }},
+		{name: "copy", run: func(fsys FS) error { return fsys.Copy(name, name+".copy") }},
+		{name: "chmod", run: func(fsys FS) error { return fsys.Chmod(name, 0o600) }},
+	}
+
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Fly-Request-Id", "fly-123")
-				w.WriteHeader(tt.statusCode)
-				_, _ = w.Write([]byte(tt.body))
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(`{"error":"file does not exist"}`))
 			}))
 			t.Cleanup(srv.Close)
 
 			s := &Sprite{name: "test", client: New("tok", WithBaseURL(srv.URL))}
-			err := s.Filesystem().WriteFile("/tmp/app.conf", []byte("contents"), 0o644)
-			if err == nil {
-				t.Fatal("WriteFile() succeeded, want error")
-			}
-			if err.Error() != tt.wantError {
-				t.Fatalf("WriteFile() error = %q, want %q", err, tt.wantError)
+			err := operation.run(s.Filesystem())
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("filesystem error = %v, want fs.ErrNotExist", err)
 			}
 
 			var apiErr *APIError
-			if !errors.As(err, &apiErr) {
-				t.Fatalf("WriteFile() error = %T, want wrapped *APIError", err)
-			}
-			if apiErr.StatusCode != tt.statusCode {
-				t.Errorf("APIError.StatusCode = %d, want %d", apiErr.StatusCode, tt.statusCode)
-			}
-			if apiErr.RequestID != "fly-123" {
-				t.Errorf("APIError.RequestID = %q, want %q", apiErr.RequestID, "fly-123")
+			if errors.As(err, &apiErr) {
+				t.Fatalf("filesystem error unexpectedly wraps APIError: %#v", apiErr)
 			}
 		})
 	}
