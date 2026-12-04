@@ -69,6 +69,25 @@ type fsError struct {
 	Path  string `json:"path,omitempty"`
 }
 
+func filesystemStatusError(resp *http.Response, op, name string) error {
+	message := fmt.Sprintf("HTTP %d", resp.StatusCode)
+
+	var fsErr fsError
+	if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
+		message = fsErr.Error
+	}
+
+	return &fs.PathError{
+		Op:   op,
+		Path: name,
+		Err: &APIError{
+			Message:    message,
+			StatusCode: resp.StatusCode,
+			RequestID:  resp.Header.Get("Fly-Request-Id"),
+		},
+	}
+}
+
 // fsEntry represents a file/directory entry from the server
 type fsEntry struct {
 	Name    string    `json:"name"`
@@ -214,12 +233,7 @@ func (f *spriteFS) listContext(ctx context.Context, name string) (*fsListRespons
 		return nil, &fs.PathError{Op: "stat", Path: name, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return nil, &fs.PathError{Op: "stat", Path: name, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return nil, &fs.PathError{Op: "stat", Path: name, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return nil, filesystemStatusError(resp, "stat", name)
 	}
 
 	var listResp fsListResponse
@@ -259,12 +273,7 @@ func (f *spriteFS) ReadFileContext(ctx context.Context, name string) ([]byte, er
 		return nil, &fs.PathError{Op: "read", Path: name, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return nil, &fs.PathError{Op: "read", Path: name, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return nil, &fs.PathError{Op: "read", Path: name, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return nil, filesystemStatusError(resp, "read", name)
 	}
 
 	return io.ReadAll(resp.Body)
@@ -298,12 +307,7 @@ func (f *spriteFS) readDirContext(ctx context.Context, name string) ([]fs.DirEnt
 		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return nil, &fs.PathError{Op: "readdir", Path: name, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return nil, &fs.PathError{Op: "readdir", Path: name, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return nil, filesystemStatusError(resp, "readdir", name)
 	}
 
 	var listResp fsListResponse
@@ -359,12 +363,7 @@ func (f *spriteFS) WriteFileContext(ctx context.Context, name string, data []byt
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return &fs.PathError{Op: "write", Path: name, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return &fs.PathError{Op: "write", Path: name, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return filesystemStatusError(resp, "write", name)
 	}
 
 	return nil
@@ -428,12 +427,7 @@ func (f *spriteFS) removeInternal(ctx context.Context, name string, recursive bo
 		return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return &fs.PathError{Op: "remove", Path: name, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return &fs.PathError{Op: "remove", Path: name, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return filesystemStatusError(resp, "remove", name)
 	}
 
 	return nil
@@ -473,12 +467,7 @@ func (f *spriteFS) renameContext(ctx context.Context, oldname, newname string) e
 		return &fs.PathError{Op: "rename", Path: oldname, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return &fs.PathError{Op: "rename", Path: oldname, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return &fs.PathError{Op: "rename", Path: oldname, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return filesystemStatusError(resp, "rename", oldname)
 	}
 
 	return nil
@@ -520,12 +509,7 @@ func (f *spriteFS) CopyContext(ctx context.Context, src, dst string) error {
 		return &fs.PathError{Op: "copy", Path: src, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return &fs.PathError{Op: "copy", Path: src, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return &fs.PathError{Op: "copy", Path: src, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return filesystemStatusError(resp, "copy", src)
 	}
 
 	return nil
@@ -566,12 +550,7 @@ func (f *spriteFS) ChmodContext(ctx context.Context, name string, mode fs.FileMo
 		return &fs.PathError{Op: "chmod", Path: name, Err: fs.ErrNotExist}
 	}
 	if resp.StatusCode != http.StatusOK {
-		var fsErr fsError
-		if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-			return &fs.PathError{Op: "chmod", Path: name, Err: fmt.Errorf("%s", fsErr.Error)}
-		}
-
-		return &fs.PathError{Op: "chmod", Path: name, Err: fmt.Errorf("HTTP %d", resp.StatusCode)}
+		return filesystemStatusError(resp, "chmod", name)
 	}
 
 	return nil
