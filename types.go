@@ -200,3 +200,51 @@ type NetworkPolicyRule struct {
 type NetworkPolicy struct {
 	Rules []NetworkPolicyRule `json:"rules"`
 }
+
+// AutomationTrigger is when an automation fires. Only cron triggers are
+// supported.
+type AutomationTrigger struct {
+	Type       string `json:"type"`               // "cron"
+	Expression string `json:"expression"`         // five cron fields, e.g. "0 9 * * MON-FRI"
+	Timezone   string `json:"timezone,omitempty"` // IANA zone the expression matches in; defaults to "UTC", fixed once created
+}
+
+// AutomationAction is what an automation does when it fires.
+type AutomationAction struct {
+	Type    string   `json:"type"`              // "wake" or "exec"
+	Argv    []string `json:"argv,omitempty"`    // exec only: the command to run
+	Timeout *int     `json:"timeout,omitempty"` // seconds, 1 to 86400
+	After   string   `json:"after,omitempty"`   // exec only: "none" (default), "sleep_if_woken" or "sleep"
+}
+
+// Automation is a named, scheduled action on a sprite, with the results of
+// its latest runs.
+type Automation struct {
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	When            AutomationTrigger `json:"when"`
+	Action          AutomationAction  `json:"action"`
+	Enabled         bool              `json:"enabled"`
+	NextRunAt       *time.Time        `json:"next_run_at,omitempty"`
+	NextRuns        []time.Time       `json:"next_runs,omitempty"`
+	LastScheduledAt *time.Time        `json:"last_scheduled_at,omitempty"`
+	LastTriggeredAt *time.Time        `json:"last_triggered_at,omitempty"`
+	LastSkippedAt   *time.Time        `json:"last_skipped_at,omitempty"`
+	LastSkipReason  string            `json:"last_skip_reason,omitempty"`
+	LastFinishedAt  *time.Time        `json:"last_finished_at,omitempty"`
+	LastExitCode    *int              `json:"last_exit_code,omitempty"`
+	LastError       string            `json:"last_error,omitempty"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
+}
+
+// AutomationRequest is the body of a create or update. Fields left nil keep
+// their current values on update; a supplied When or Action replaces the
+// whole object, except that a trigger's timezone is kept when omitted and
+// cannot be changed (delete and recreate the automation instead). A new
+// automation needs When and defaults to an enabled wake action.
+type AutomationRequest struct {
+	When    *AutomationTrigger `json:"when,omitempty"`
+	Action  *AutomationAction  `json:"action,omitempty"`
+	Enabled *bool              `json:"enabled,omitempty"`
+}
