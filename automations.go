@@ -8,17 +8,31 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
-// automationsURL returns the automations collection URL for a sprite, or the
-// URL of one automation when automationName is not empty.
-func (c *Client) automationsURL(spriteName, automationName string) string {
-	u := fmt.Sprintf("%s/v1/sprites/%s/automations", c.baseURL, url.PathEscape(spriteName))
-	if automationName != "" {
-		u += "/" + url.PathEscape(automationName)
+// automationsURL returns the automations collection URL for a sprite. A
+// spriteName of the form "cluster/name" keeps its slash unescaped, since the
+// API addresses a sprite outside the default cluster with two path segments.
+func (c *Client) automationsURL(spriteName string) string {
+	segments := strings.Split(spriteName, "/")
+	for i, segment := range segments {
+		segments[i] = url.PathEscape(segment)
 	}
 
-	return u
+	return fmt.Sprintf("%s/v1/sprites/%s/automations", c.baseURL, strings.Join(segments, "/"))
+}
+
+// automationURL returns the URL of one automation, or an error when
+// automationName is empty or a dot segment, which would address the
+// collection or a path outside it.
+func (c *Client) automationURL(spriteName, automationName string) (string, error) {
+	switch automationName {
+	case "", ".", "..":
+		return "", fmt.Errorf("invalid automation name %q", automationName)
+	}
+
+	return c.automationsURL(spriteName) + "/" + url.PathEscape(automationName), nil
 }
 
 // doAutomationRequest sends an automations API request with an optional JSON
@@ -72,7 +86,7 @@ func (c *Client) doAutomationRequest(ctx context.Context, method, endpoint strin
 // ListAutomations retrieves all automations for a sprite
 func (c *Client) ListAutomations(ctx context.Context, spriteName string) ([]*Automation, error) {
 	var automations []*Automation
-	if err := c.doAutomationRequest(ctx, http.MethodGet, c.automationsURL(spriteName, ""), nil, http.StatusOK, &automations); err != nil {
+	if err := c.doAutomationRequest(ctx, http.MethodGet, c.automationsURL(spriteName), nil, http.StatusOK, &automations); err != nil {
 		return nil, err
 	}
 
@@ -86,8 +100,13 @@ func (s *Sprite) ListAutomations(ctx context.Context) ([]*Automation, error) {
 
 // GetAutomation retrieves a specific automation
 func (c *Client) GetAutomation(ctx context.Context, spriteName, automationName string) (*Automation, error) {
+	endpoint, err := c.automationURL(spriteName, automationName)
+	if err != nil {
+		return nil, err
+	}
+
 	var automation Automation
-	if err := c.doAutomationRequest(ctx, http.MethodGet, c.automationsURL(spriteName, automationName), nil, http.StatusOK, &automation); err != nil {
+	if err := c.doAutomationRequest(ctx, http.MethodGet, endpoint, nil, http.StatusOK, &automation); err != nil {
 		return nil, err
 	}
 
@@ -109,8 +128,13 @@ func (c *Client) PutAutomation(ctx context.Context, spriteName, automationName s
 		req = &AutomationRequest{}
 	}
 
+	endpoint, err := c.automationURL(spriteName, automationName)
+	if err != nil {
+		return nil, err
+	}
+
 	var automation Automation
-	if err := c.doAutomationRequest(ctx, http.MethodPut, c.automationsURL(spriteName, automationName), req, http.StatusOK, &automation); err != nil {
+	if err := c.doAutomationRequest(ctx, http.MethodPut, endpoint, req, http.StatusOK, &automation); err != nil {
 		return nil, err
 	}
 
@@ -124,7 +148,12 @@ func (s *Sprite) PutAutomation(ctx context.Context, automationName string, req *
 
 // DeleteAutomation deletes an automation
 func (c *Client) DeleteAutomation(ctx context.Context, spriteName, automationName string) error {
-	return c.doAutomationRequest(ctx, http.MethodDelete, c.automationsURL(spriteName, automationName), nil, http.StatusNoContent, nil)
+	endpoint, err := c.automationURL(spriteName, automationName)
+	if err != nil {
+		return err
+	}
+
+	return c.doAutomationRequest(ctx, http.MethodDelete, endpoint, nil, http.StatusNoContent, nil)
 }
 
 // DeleteAutomation deletes an automation for this sprite
@@ -136,8 +165,13 @@ func (s *Sprite) DeleteAutomation(ctx context.Context, automationName string) er
 // The run is accepted asynchronously; the returned automation reflects its
 // state when the run was accepted, so poll GetAutomation for the result.
 func (c *Client) RunAutomation(ctx context.Context, spriteName, automationName string) (*Automation, error) {
+	endpoint, err := c.automationURL(spriteName, automationName)
+	if err != nil {
+		return nil, err
+	}
+
 	var automation Automation
-	if err := c.doAutomationRequest(ctx, http.MethodPost, c.automationsURL(spriteName, automationName)+"/run", nil, http.StatusAccepted, &automation); err != nil {
+	if err := c.doAutomationRequest(ctx, http.MethodPost, endpoint+"/run", nil, http.StatusAccepted, &automation); err != nil {
 		return nil, err
 	}
 

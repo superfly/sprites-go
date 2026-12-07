@@ -257,3 +257,39 @@ func TestAutomationErrorsIncludeStatusAndRequestID(t *testing.T) {
 		})
 	}
 }
+
+func TestAutomationClusterSpriteKeepsSlash(t *testing.T) {
+	client, seen := fakeAutomationServer(t, http.StatusOK, `{"data": []}`)
+
+	if _, err := client.ListAutomations(context.Background(), "prod/my sprite"); err != nil {
+		t.Fatalf("ListAutomations: %v", err)
+	}
+	if seen.path != "/v1/sprites/prod/my%20sprite/automations" {
+		t.Fatalf("path = %s", seen.path)
+	}
+}
+
+func TestAutomationRejectsNamesOutsideTheCollection(t *testing.T) {
+	for _, name := range []string{"", ".", ".."} {
+		t.Run(name, func(t *testing.T) {
+			client, seen := fakeAutomationServer(t, http.StatusOK, `{"data": `+automationJSON+`}`)
+			ctx := context.Background()
+
+			if _, err := client.GetAutomation(ctx, "my-sprite", name); err == nil {
+				t.Error("GetAutomation succeeded, want error")
+			}
+			if _, err := client.PutAutomation(ctx, "my-sprite", name, nil); err == nil {
+				t.Error("PutAutomation succeeded, want error")
+			}
+			if err := client.DeleteAutomation(ctx, "my-sprite", name); err == nil {
+				t.Error("DeleteAutomation succeeded, want error")
+			}
+			if _, err := client.RunAutomation(ctx, "my-sprite", name); err == nil {
+				t.Error("RunAutomation succeeded, want error")
+			}
+			if seen.method != "" {
+				t.Errorf("sent %s %s, want no request", seen.method, seen.path)
+			}
+		})
+	}
+}
