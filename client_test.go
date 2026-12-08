@@ -26,7 +26,8 @@ func TestClientOptions(t *testing.T) {
 }
 
 // unwrapTransport extracts the underlying *http.Transport from a Client's
-// httpClient, looking through the versionCapturingTransport wrapper.
+// httpClient, looking through the versionCapturingTransport and
+// userAgentTransport wrappers.
 func unwrapTransport(t *testing.T, c *Client) *http.Transport {
 	t.Helper()
 
@@ -35,9 +36,14 @@ func unwrapTransport(t *testing.T, c *Client) *http.Transport {
 		t.Fatalf("expected c.httpClient.Transport to be *versionCapturingTransport, got %T", c.httpClient.Transport)
 	}
 
-	transport, ok := vct.wrapped.(*http.Transport)
+	uat, ok := vct.wrapped.(*userAgentTransport)
 	if !ok {
-		t.Fatalf("expected wrapped transport to be *http.Transport, got %T", vct.wrapped)
+		t.Fatalf("expected wrapped transport to be *userAgentTransport, got %T", vct.wrapped)
+	}
+
+	transport, ok := uat.wrapped.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected wrapped transport to be *http.Transport, got %T", uat.wrapped)
 	}
 
 	return transport

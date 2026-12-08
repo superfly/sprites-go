@@ -235,7 +235,7 @@ func (p *controlPool) dial(ctx context.Context) (*controlConn, error) {
 	// Set headers including auth and feature flag
 	header := http.Header{}
 	header.Set("Authorization", fmt.Sprintf("Bearer %s", p.client.token))
-	header.Set("User-Agent", "sprites-go-sdk/1.0")
+	header.Set("User-Agent", p.client.userAgent)
 	applyClientSignalHeaders(header, p.client.clientSignals)
 
 	// Connect to WebSocket

@@ -247,6 +247,7 @@ func (c *Cmd) Start() error {
 		return err
 	}
 	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.sprite.client.token))
+	req.Header.Set("User-Agent", c.sprite.client.userAgent)
 	applyClientSignalHeaders(req.Header, c.sprite.client.clientSignals)
 
 	// Create WebSocket command
@@ -309,6 +310,7 @@ func (c *Cmd) Start() error {
 				return err
 			}
 			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.sprite.client.token))
+			req.Header.Set("User-Agent", c.sprite.client.userAgent)
 			applyClientSignalHeaders(req.Header, c.sprite.client.clientSignals)
 
 			c.wsCmd = newWSCmdContext(c.ctx, req, c.Path, args...)
