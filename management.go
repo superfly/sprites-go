@@ -145,6 +145,7 @@ func (c *Client) GetSpriteWithOrg(ctx context.Context, name string, org *Organiz
 		Labels:           info.Labels,
 		LastRunningAt:    info.LastRunningAt,
 		LastWarmingAt:    info.LastWarmingAt,
+		StopReason:       info.StopReason,
 	}
 
 	return sprite, nil
@@ -277,6 +278,7 @@ func (c *Client) ListAllSpritesResult(ctx context.Context, prefix string, org *O
 				URLSettings:      info.URLSettings,
 				LastRunningAt:    info.LastRunningAt,
 				LastWarmingAt:    info.LastWarmingAt,
+				StopReason:       info.StopReason,
 			}
 			result.Sprites = append(result.Sprites, sprite)
 		}
