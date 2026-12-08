@@ -305,7 +305,7 @@ func (c *Client) dialProxyWebSocket(ctx context.Context, spriteName string) (*we
 	// Set headers including auth
 	header := http.Header{}
 	header.Set("Authorization", fmt.Sprintf("Bearer %s", c.token))
-	header.Set("User-Agent", "sprites-go-sdk/1.0")
+	applyUserAgent(header, c.userAgent, defaultWebSocketUserAgent)
 	header.Set("Sprite-Client-Features", "control")
 	applyClientSignalHeaders(header, c.clientSignals)
 

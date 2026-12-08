@@ -391,6 +391,7 @@ client := sprites.New(token string, opts ...Option)
 // Available options:
 sprites.WithBaseURL(url string)      // Set custom API endpoint
 sprites.WithHTTPClient(client *http.Client)  // Use custom HTTP client
+sprites.WithUserAgent(ua string)   // Send this User-Agent on HTTP calls and WebSocket dials
 ```
 
 ### Sprite Operations
