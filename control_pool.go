@@ -235,7 +235,7 @@ func (p *controlPool) dial(ctx context.Context) (*controlConn, error) {
 	// Set headers including auth and feature flag
 	header := http.Header{}
 	header.Set("Authorization", fmt.Sprintf("Bearer %s", p.client.token))
-	applyUserAgent(header, p.client.userAgent, defaultWebSocketUserAgent)
+	header.Set("User-Agent", p.client.userAgent)
 	applyClientSignalHeaders(header, p.client.clientSignals)
 
 	// Connect to WebSocket

@@ -46,8 +46,9 @@ type Client struct {
 	// outgoing HTTP request and WebSocket dial.
 	clientSignals *clientsignals.Signals
 
-	// userAgent, when set via WithUserAgent, replaces the default
-	// User-Agent on every outgoing HTTP request and WebSocket dial.
+	// userAgent is the User-Agent of every outgoing HTTP request and
+	// WebSocket dial: WithUserAgent's value, if any, then the SDK's own
+	// product (see composeUserAgent).
 	userAgent string
 }
 
@@ -76,6 +77,7 @@ func New(token string, opts ...Option) *Client {
 	for _, opt := range opts {
 		opt(c)
 	}
+	c.userAgent = composeUserAgent(c.userAgent)
 
 	// httpClient starts nil above and is only ever constructed here, once:
 	// either no Option set it, or WithHTTPClient(nil) explicitly cleared
@@ -119,9 +121,7 @@ func New(token string, opts ...Option) *Client {
 	}
 	// Wrap outside the client-signals transport so its User-Agent token is
 	// appended to this value rather than replaced by it.
-	if c.userAgent != "" {
-		transport = &userAgentTransport{wrapped: transport, ua: c.userAgent}
-	}
+	transport = &userAgentTransport{wrapped: transport, ua: c.userAgent}
 	c.httpClient.Transport = &versionCapturingTransport{
 		wrapped:       transport,
 		versionHolder: &c.spriteVersion,

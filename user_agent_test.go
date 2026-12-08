@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -11,10 +12,6 @@ import (
 
 	clientsignals "github.com/superfly/client-signals/go"
 )
-
-// goDefaultUserAgent is what net/http writes when a request has no
-// User-Agent of its own.
-const goDefaultUserAgent = "Go-http-client/1.1"
 
 // uaRecorder is an httptest server that records the User-Agent of the last
 // request it saw and rejects every request, so dials fail after the
@@ -65,29 +62,24 @@ var uaPaths = []struct {
 }
 
 func TestUserAgent(t *testing.T) {
-	defaults := map[string]string{
-		"http":    goDefaultUserAgent,
-		"exec":    goDefaultUserAgent,
-		"proxy":   defaultWebSocketUserAgent,
-		"control": defaultWebSocketUserAgent,
-	}
+	sdk := sdkUserAgent()
 
 	for _, p := range uaPaths {
 		t.Run(p.name, func(t *testing.T) {
 			srv := newUARecorder(t)
 
 			p.call(New("test-token", WithBaseURL(srv.URL), WithDisableControl()))
-			if got, want := srv.last(), []string{defaults[p.name]}; !slices.Equal(got, want) {
+			if got, want := srv.last(), []string{sdk}; !slices.Equal(got, want) {
 				t.Errorf("without option: User-Agent = %q, want %q", got, want)
 			}
 
 			p.call(New("test-token", WithBaseURL(srv.URL), WithDisableControl(), WithUserAgent("flyctl/1.2.3")))
-			if got, want := srv.last(), []string{"flyctl/1.2.3"}; !slices.Equal(got, want) {
+			if got, want := srv.last(), []string{"flyctl/1.2.3 " + sdk}; !slices.Equal(got, want) {
 				t.Errorf("with option: User-Agent = %q, want %q", got, want)
 			}
 
 			p.call(New("test-token", WithBaseURL(srv.URL), WithDisableControl(), WithUserAgent("")))
-			if got, want := srv.last(), []string{defaults[p.name]}; !slices.Equal(got, want) {
+			if got, want := srv.last(), []string{sdk}; !slices.Equal(got, want) {
 				t.Errorf("with empty option: User-Agent = %q, want %q", got, want)
 			}
 		})
@@ -120,7 +112,7 @@ func TestUserAgent_CallerTransportWinsOnHTTPOnly(t *testing.T) {
 				WithUserAgent("flyctl/1.2.3"),
 			))
 
-			want := "flyctl/1.2.3"
+			want := "flyctl/1.2.3 " + sdkUserAgent()
 			if p.name == "http" {
 				want = "caller-transport/1"
 			}
@@ -139,7 +131,48 @@ func TestUserAgent_ClientSignalsAppendsOnHTTP(t *testing.T) {
 	_, _ = c.GetSprite(context.Background(), "test")
 
 	got := srv.last()
-	if len(got) != 1 || !strings.HasPrefix(got[0], "flyctl/1.2.3 ") {
-		t.Errorf("User-Agent = %q, want %q followed by the client-signals token", got, "flyctl/1.2.3")
+	want := "flyctl/1.2.3 " + sdkUserAgent() + " "
+	if len(got) != 1 || !strings.HasPrefix(got[0], want) {
+		t.Errorf("User-Agent = %q, want %q followed by the client-signals token", got, want)
+	}
+}
+
+func TestSDKUserAgentFrom(t *testing.T) {
+	dep := func(path, version string, replace *debug.Module) *debug.Module {
+		return &debug.Module{Path: path, Version: version, Replace: replace}
+	}
+
+	tests := []struct {
+		name string
+		info *debug.BuildInfo
+		want string
+	}{
+		{"no build info", nil, "sprites-go"},
+		{"dependency", &debug.BuildInfo{
+			Main: debug.Module{Path: "github.com/superfly/flyctl", Version: "v0.3.0"},
+			Deps: []*debug.Module{dep("golang.org/x/net", "v0.1.0", nil), dep(sdkModulePath, "v0.2.5", nil)},
+		}, "sprites-go/v0.2.5"},
+		{"replaced by another version", &debug.BuildInfo{
+			Main: debug.Module{Path: "example.com/app"},
+			Deps: []*debug.Module{dep(sdkModulePath, "v0.2.5", dep("github.com/fork/sprites-go", "v0.2.6-fork", nil))},
+		}, "sprites-go/v0.2.6-fork"},
+		{"replaced by a local directory", &debug.BuildInfo{
+			Main: debug.Module{Path: "example.com/app"},
+			Deps: []*debug.Module{dep(sdkModulePath, "v0.2.5", dep("../sprites-go", "", nil))},
+		}, "sprites-go"},
+		{"main module in development", &debug.BuildInfo{
+			Main: debug.Module{Path: sdkModulePath, Version: "(devel)"},
+		}, "sprites-go"},
+		{"not linked in", &debug.BuildInfo{
+			Main: debug.Module{Path: "example.com/app", Version: "v1.0.0"},
+		}, "sprites-go"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := sdkUserAgentFrom(tt.info); got != tt.want {
+				t.Errorf("sdkUserAgentFrom() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
