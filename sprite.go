@@ -32,6 +32,7 @@ type Sprite struct {
 	Labels           []string
 	LastRunningAt    *time.Time
 	LastWarmingAt    *time.Time
+	StopReason       *StopReason
 
 	// useLegacyExecEndpoint is set to true if /exec/:id returned 404,
 	// indicating this sprite requires the legacy /exec?id= format.

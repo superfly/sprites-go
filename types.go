@@ -35,6 +35,13 @@ type SpriteInfo struct {
 	Labels        []string          `json:"labels,omitempty"`
 	LastRunningAt *time.Time        `json:"last_running_at,omitempty"`
 	LastWarmingAt *time.Time        `json:"last_warming_at,omitempty"`
+	StopReason    *StopReason       `json:"stop_reason,omitempty"`
+}
+
+// StopReason is why the API keeps a sprite stopped, such as "spend_limit", sent only while it holds.
+type StopReason struct {
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
 }
 
 // CreateSpriteRequest represents the request to create a sprite
