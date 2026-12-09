@@ -30,6 +30,29 @@ const (
 	StreamStdinEOF StreamID = 4
 )
 
+// stdinChunkSize is the most stdin bytes sent in one WebSocket message. The
+// API closes the exec socket with 1009 when a message is too large: Sprites 1
+// allows 16 MiB per message, and Sprites 2 allows 1 MiB per frame including
+// the frame header. Half of the smaller limit leaves room for the StreamID
+// byte and framing.
+const stdinChunkSize = 512 * 1024
+
+// writeChunks calls write once per stdinChunkSize piece of p, in order, and
+// returns how many bytes of p were written before the first error. Each write
+// blocks until its message is on the socket, which is the backpressure.
+func writeChunks(p []byte, write func([]byte) error) (int, error) {
+	written := 0
+	for written < len(p) {
+		end := min(written+stdinChunkSize, len(p))
+		if err := write(p[written:end]); err != nil {
+			return written, err
+		}
+		written = end
+	}
+
+	return written, nil
+}
+
 // WebSocket keepalive timeouts
 const (
 	wsPingInterval = 15 * time.Second // How often to send pings
@@ -821,17 +844,13 @@ func (a *wsAdapter) WriteStream(stream StreamID, data []byte) error {
 	return a.WriteRaw(msg)
 }
 
-// Write implements io.Writer for PTY mode
+// Write implements io.Writer for PTY mode, one message per stdinChunkSize piece
 func (a *wsAdapter) Write(p []byte) (int, error) {
 	if !a.isPTY {
 		return 0, errors.New("Write only supported in PTY mode")
 	}
-	err := a.WriteRaw(p)
-	if err != nil {
-		return 0, err
-	}
 
-	return len(p), nil
+	return writeChunks(p, a.WriteRaw)
 }
 
 // Close shuts down the write loop and WebSocket connection
@@ -862,11 +881,10 @@ type streamWriter struct {
 	streamID StreamID
 }
 
+// Write sends p as one stream message per stdinChunkSize piece. Readers such
+// as bytes.Reader hand io.Copy their whole contents in a single Write.
 func (w *streamWriter) Write(p []byte) (int, error) {
-	err := w.ws.WriteStream(w.streamID, p)
-	if err != nil {
-		return 0, err
-	}
-
-	return len(p), nil
+	return writeChunks(p, func(chunk []byte) error {
+		return w.ws.WriteStream(w.streamID, chunk)
+	})
 }
