@@ -98,7 +98,6 @@ func (conn *proxyConn) Close() error {
 	conn.closeOnce.Do(func() {
 		// send close message with deadline
 		deadline := time.Now().Add(proxyCloseDeadline)
-		conn.conn.SetWriteDeadline(deadline)
 		conn.conn.WriteControl(
 			websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
