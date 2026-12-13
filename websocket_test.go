@@ -56,3 +56,21 @@ func TestSignalReturnsSocketWriteFailure(t *testing.T) {
 		t.Fatalf("signal returned %v, want closed socket error", err)
 	}
 }
+
+func TestExecCloseDuringWrite(t *testing.T) {
+	a, finish := recordMessages(t, false)
+	cmd := &wsCmd{conn: a.conn, adapter: a}
+
+	// The unbuffered send hands the message to writeLoop. Close before
+	// waiting for its result, as runIO can do on disconnect.
+	result := make(chan error, 1)
+	a.writeChan <- writeRequest{messageType: websocket.BinaryMessage, data: []byte("stdin"), result: result}
+	cmd.Close()
+	msgs := finish()
+	<-a.writerDone
+
+	// The close frame may win the race, but a successful write must arrive.
+	if err := <-result; err == nil && (len(msgs) != 1 || string(msgs[0]) != "stdin") {
+		t.Fatalf("successful write delivered %q", msgs)
+	}
+}
