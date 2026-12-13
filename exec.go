@@ -409,7 +409,7 @@ func (c *Cmd) Wait() error {
 		c.waitErr = err
 	} else if c.exitCode == -1 {
 		// Exit code -1 means we never received an exit code - connection was lost
-		c.waitErr = correlate(errors.New("connection closed"), c.wsCmd.requestID, c.wsCmd.sessionID)
+		c.waitErr = correlate(errors.New("connection closed"), c.wsCmd.requestID, c.wsCmd.SessionID())
 	} else if c.exitCode != 0 {
 		// Server sent a non-zero exit code
 		c.waitErr = &ExitError{Code: c.exitCode}
