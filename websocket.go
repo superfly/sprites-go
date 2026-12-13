@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -83,13 +84,17 @@ type wsCmd struct {
 	conn         *websocket.Conn
 	adapter      *wsAdapter
 	startChan    chan error
-	exitChan     chan int
 	doneChan     chan struct{}
-	receivedExit bool            // true if we received an exit code from server
 	readErr      error           // underlying WebSocket read error, if the connection was interrupted
 	capabilities map[string]bool // Server capabilities from X-Sprite-Capabilities header
-	sessionID    string          // Session ID from session_info message
-	requestID    string          // Fly-Request-Id of this exec's own WebSocket upgrade, if it had one
+
+	// runIO sets these while ExitCode and SessionID may be read from other
+	// goroutines, such as after Wait returned because the context ended.
+	stateMu      sync.Mutex
+	receivedExit bool   // true if we received an exit code from server
+	exitCode     int    // the exit code, when receivedExit is true
+	sessionID    string // Session ID from session_info message
+	requestID    string // Fly-Request-Id of this exec's own WebSocket upgrade, if it had one
 
 	// IsAttach indicates this is attaching to an existing session.
 	// When true and using control, the client waits for session_info to determine TTY mode.
@@ -144,7 +149,6 @@ func newWSCmd(req *http.Request, name string, arg ...string) *wsCmd {
 		Request:   req,
 		ctx:       context.Background(),
 		startChan: make(chan error, 1),
-		exitChan:  make(chan int, 1),
 		doneChan:  make(chan struct{}),
 	}
 }
@@ -383,9 +387,7 @@ func (c *wsCmd) waitForSessionInfo() error {
 				if info.Type == "session_info" {
 					dbg("sprites: waitForSessionInfo got session_info", "tty", info.TTY, "session_id", info.SessionID)
 					c.Tty = info.TTY
-					if info.SessionID != "" {
-						c.sessionID = info.SessionID
-					}
+					c.setSessionID(info.SessionID)
 					// Call text handler if set
 					if c.TextMessageHandler != nil {
 						c.TextMessageHandler(data)
@@ -410,7 +412,7 @@ func (c *wsCmd) waitForSessionInfo() error {
 func (c *wsCmd) Wait() error {
 	select {
 	case <-c.doneChan:
-		return correlate(c.readErr, c.requestID, c.sessionID)
+		return correlate(c.readErr, c.requestID, c.SessionID())
 	case <-c.ctx.Done():
 		return c.ctx.Err()
 	}
@@ -504,25 +506,6 @@ func (c *wsCmd) runIO() {
 				c.readErr = err
 				slog.Default().Debug("ws read error", "error", err, "errorType", fmt.Sprintf("%T", err))
 				adapter.Close()
-				if c.ctx.Err() != nil {
-					select {
-					case c.exitChan <- 1:
-					default:
-					}
-
-					return
-				}
-				if closeErr, ok := err.(*websocket.CloseError); ok && closeErr.Code == websocket.CloseNormalClosure {
-					select {
-					case c.exitChan <- 0:
-					default:
-					}
-				} else {
-					select {
-					case c.exitChan <- 1:
-					default:
-					}
-				}
 
 				return
 			}
@@ -547,20 +530,14 @@ func (c *wsCmd) runIO() {
 					dbg("sprites: pty received text message", "type", msg.Type, "data", string(data))
 					switch msg.Type {
 					case "session_info":
-						if msg.SessionID != "" {
-							c.sessionID = msg.SessionID
-						}
+						c.setSessionID(msg.SessionID)
 					case "exit":
 						dbg("sprites: pty exit", "code", msg.ExitCode)
 						// Call handler first so CLI can detect clean exit
 						if c.TextMessageHandler != nil {
 							c.TextMessageHandler(data)
 						}
-						c.receivedExit = true
-						select {
-						case c.exitChan <- msg.ExitCode:
-						default:
-						}
+						c.recordExit(msg.ExitCode)
 						adapter.Close()
 
 						return
@@ -620,20 +597,14 @@ func (c *wsCmd) runIO() {
 				dbg("sprites: non-pty received text message", "type", msg.Type, "data", string(data))
 				switch msg.Type {
 				case "session_info":
-					if msg.SessionID != "" {
-						c.sessionID = msg.SessionID
-					}
+					c.setSessionID(msg.SessionID)
 				case "exit":
 					dbg("sprites: non-pty exit", "code", msg.ExitCode)
 					// Call handler first so CLI can detect clean exit
 					if c.TextMessageHandler != nil {
 						c.TextMessageHandler(data)
 					}
-					c.receivedExit = true
-					select {
-					case c.exitChan <- msg.ExitCode:
-					default:
-					}
+					c.recordExit(msg.ExitCode)
 					adapter.Close()
 
 					return
@@ -668,15 +639,13 @@ func (c *wsCmd) runIO() {
 			case StreamStderr:
 				stderr.Write(payload)
 			case StreamExit:
-				c.receivedExit = true
+				// An exit frame without a code means 0.
+				code := 0
 				if len(payload) > 0 {
-					code := int(payload[0])
+					code = int(payload[0])
 					dbg("sprites: observed exit", "code", code)
-					select {
-					case c.exitChan <- code:
-					default:
-					}
 				}
+				c.recordExit(code)
 				adapter.Close()
 
 				return
@@ -687,21 +656,23 @@ func (c *wsCmd) runIO() {
 
 // ExitCode returns the exit code, or -1 if we never received one from the server
 func (c *wsCmd) ExitCode() int {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
 	if !c.receivedExit {
 		return -1
 	}
-	select {
-	case code := <-c.exitChan:
-		select {
-		case c.exitChan <- code:
-		default:
-		}
 
-		return code
-	default:
-		// receivedExit is true but exitChan is empty - exit code was 0
-		return 0
-	}
+	return c.exitCode
+}
+
+// recordExit stores the exit code the server reported, for ExitCode.
+func (c *wsCmd) recordExit(code int) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
+	c.receivedExit = true
+	c.exitCode = code
 }
 
 // IsDone reports whether the command has finished
@@ -759,7 +730,23 @@ func (c *wsCmd) HasCapability(cap string) bool {
 
 // SessionID returns the session ID from the session_info message
 func (c *wsCmd) SessionID() string {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
 	return c.sessionID
+}
+
+// setSessionID stores the session ID from a session_info message, ignoring
+// an empty one.
+func (c *wsCmd) setSessionID(id string) {
+	if id == "" {
+		return
+	}
+
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
+	c.sessionID = id
 }
 
 // newWSAdapter creates a new WebSocket adapter
