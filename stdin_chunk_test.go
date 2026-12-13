@@ -120,7 +120,7 @@ func TestStreamWriterReportsBytesWrittenBeforeFailure(t *testing.T) {
 
 // recordMessages starts a WebSocket server that records each binary message
 // until the client closes, and returns a connected adapter and the messages.
-func recordMessages(t *testing.T, isPTY bool) (*wsAdapter, func() [][]byte) {
+func recordMessages(t *testing.T, isPTY bool, pool websocket.BufferPool) (*wsAdapter, func() [][]byte) {
 	t.Helper()
 	done := make(chan [][]byte, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,6 +142,7 @@ func recordMessages(t *testing.T, isPTY bool) (*wsAdapter, func() [][]byte) {
 	}))
 	t.Cleanup(server.Close)
 	dialer := *websocket.DefaultDialer
+	dialer.WriteBufferPool = pool
 	dialer.WriteBufferSize = 1024 * 1024 // as the exec dialer sets it
 	conn, resp, err := dialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 	if resp != nil {
@@ -159,7 +160,7 @@ func recordMessages(t *testing.T, isPTY bool) (*wsAdapter, func() [][]byte) {
 }
 
 func TestNonTTYStdinOverWebSocketIsChunked(t *testing.T) {
-	a, finish := recordMessages(t, false)
+	a, finish := recordMessages(t, false, nil)
 	input := randomBytes(t, 17*mib)
 
 	if _, err := copyNonTTYStdin(a, bytes.NewReader(input)); err != nil {
@@ -180,7 +181,7 @@ func TestNonTTYStdinOverWebSocketIsChunked(t *testing.T) {
 }
 
 func TestTTYStdinOverWebSocketIsChunkedUnframed(t *testing.T) {
-	a, finish := recordMessages(t, true)
+	a, finish := recordMessages(t, true, nil)
 	input := randomBytes(t, 17*mib+5)
 
 	n, err := a.Write(input)

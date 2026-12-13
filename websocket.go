@@ -718,7 +718,7 @@ func (c *wsCmd) IsDone() bool {
 func (c *wsCmd) Close() error {
 	if c.conn != nil {
 		deadline := time.Now().Add(time.Second)
-		c.conn.SetWriteDeadline(deadline)
+		// WriteControl takes its own deadline. SetWriteDeadline races with writeLoop.
 		c.conn.WriteControl(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""),
 			deadline)
