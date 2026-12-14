@@ -1,18 +1,22 @@
-name: Create release
+name: Release
+
 on:
   push:
-    tags:
-      - v*
+    tags: ["v*"]
+
 permissions:
   contents: write
+
 jobs:
   release:
-    name: Release pushed tag
-    runs-on: ubuntu-latest
+    name: Create release
+    runs-on: ubuntu-slim
     steps:
-      - uses: actions/checkout@v7.0.1
       - name: Create release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          tag: ${{ github.ref_name }}
-        run: ./scripts/gh_release.sh
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$TAG" "${prerelease[@]}" --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes

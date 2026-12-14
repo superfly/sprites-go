@@ -1,800 +1,725 @@
 package sprites
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/cenkalti/backoff/v5"
+	"github.com/coder/websocket"
 )
 
-// ErrNotStarted is returned when Wait is called before Start.
-var ErrNotStarted = errors.New("sprite: command not started")
+const (
+	frameStdin    = 0
+	frameStdout   = 1
+	frameStderr   = 2
+	frameExit     = 3
+	frameStdinEOF = 4
 
-// Cmd represents a command to be run on a sprite.
-// It mirrors the API of exec.Cmd for compatibility.
+	execReadLimit      = 2 << 20
+	execReattaches     = 5
+	execInitialBackoff = time.Second
+	execMaxBackoff     = 16 * time.Second
+	execKillWait       = 5 * time.Second
+)
+
+type ExecAPI interface {
+	ExecSessionAPI
+	Command(sprite, name string, arg ...string) *Cmd
+	Attach(sprite, sessionID string) *Cmd
+}
+
+var _ ExecAPI = (*ExecService)(nil)
+
+// ExitError reports a nonzero exit status.
+type ExitError struct {
+	Code int
+
+	// Stderr holds the command's stderr if Output collected it.
+	Stderr []byte
+}
+
+func (e *ExitError) Error() string { return "exit status " + strconv.Itoa(e.Code) }
+
+// ExitCode returns the exit status.
+func (e *ExitError) ExitCode() int { return e.Code }
+
+// Command returns a Cmd that runs name with arg on sprite.
+func (s *ExecService) Command(sprite, name string, arg ...string) *Cmd {
+	cmd := &Cmd{Path: name, Args: append([]string{name}, arg...), exec: s, sprite: sprite}
+	cmd.Cancel = func() error { return cmd.kill() }
+	return cmd
+}
+
+// Attach returns a Cmd that joins the running session sessionID on sprite.
+// Start it with Start or RunStreaming.
+func (s *ExecService) Attach(sprite, sessionID string) *Cmd {
+	cmd := &Cmd{exec: s, sprite: sprite, sessionID: sessionID}
+	cmd.Cancel = func() error { return cmd.kill() }
+	return cmd
+}
+
+// Cmd is a command to run on a Sprite.
+//
+// Run, Output, and CombinedOutput send the command in one request and wait for
+// it.
+//
+// Start and RunStreaming open a WebSocket session. A session is required for
+// stdin, tty, or signals. The WebSocket reattaches if the connection drops.
 type Cmd struct {
-	// Path is the path of the command to run.
+	// Path is the program to run. Args holds its arguments, starting with Path.
+	// Both are empty for a Cmd from Attach.
 	Path string
-
-	// Args holds command line arguments, including the command as Args[0].
 	Args []string
 
-	// Env specifies the environment of the process.
-	// Each entry is of the form "key=value".
-	// If Env is nil, the new process uses the current process's environment.
+	// Env holds KEY=value pairs added to the environment.
 	Env []string
 
-	// Dir specifies the working directory of the command.
-	// If Dir is the empty string, the command runs in the sprite's default directory.
+	// Dir is the working directory. If empty, this is the Sprite's default dir.
 	Dir string
 
-	// Stdin specifies the process's standard input.
-	// If Stdin is nil, the process reads from the null device (os.DevNull).
-	// If Stdin is an *os.File, the process's standard input is connected
-	// directly to that file.
-	// Otherwise, during the execution of the command a separate
-	// goroutine reads from Stdin and delivers that data to the command
-	// over the network. In this case, Wait does not complete until the goroutine
-	// stops copying, either because it has reached the end of Stdin
-	// (EOF or a read error) or because writing to the network returned an error.
-	Stdin io.Reader
+	// User is the user to run as. If empty, this is the Sprite's default user.
+	User string
 
-	// Stdout and Stderr specify the process's standard output and error.
-	// If either is nil, the command uses the null device (os.DevNull).
-	// If either is an *os.File, the process's corresponding output
-	// is connected directly to that file.
-	// Otherwise, during the execution of the command a separate goroutine
-	// reads from the network and delivers that data to the corresponding Writer.
-	// In this case, Wait does not complete until the goroutine reaches EOF or
-	// encounters an error.
+	// TTY allocates a terminal. Rows and Cols set its initial size, if both are
+	// positive. After Start, TTY reports whether the session has a terminal.
+	TTY        bool
+	Rows, Cols int
+
+	// Stdin, Stdout, and Stderr are the command's streams. A nil Stdin sends
+	// EOF immediately, unless TTY is set. A nil Stdout or Stderr discards
+	// output. Stdout and Stderr are merged for TTY sessions.
+	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
 
-	// Process-specific state
-	ctx    context.Context
-	sprite *Sprite
-	wsCmd  *wsCmd
+	// Cancel is called when Start's context is done. By default it sends KILL.
+	// Wait then gives the command five seconds to exit.
+	Cancel func() error
 
-	// Synchronization
+	ctx       context.Context
+	exec      *ExecService
+	sprite    string
+	sessionID string
+
 	mu       sync.Mutex
+	conn     *websocket.Conn
+	alive    chan struct{}
+	redialed chan struct{}
+	lost     atomic.Bool
+	busy     atomic.Bool
+	canceled atomic.Bool
+	offset   int64
+	stdin    *io.PipeReader
 	started  bool
 	finished bool
-	waitErr  error
-	exitCode int
-
-	// Pipe management
-	stdinPipe  *writePipe
-	stdoutPipe *readPipe
-	stderrPipe *readPipe
-	closers    []io.Closer
-	goroutines []func() error
-
-	// TTY support
-	tty     bool
-	ttySize *ttySize
-
-	// Session management
-	sessionID    string
-	controlMode  bool
-	outputOffset *int64
-
-	// Control connection for cleanup
-	controlConn *controlConn
-
-	// TextMessageHandler is called when text messages are received from the server.
-	// This is typically used for port notifications or other out-of-band messages.
-	// The handler is called with the raw message data.
-	//
-	// Example usage for handling port notifications:
-	//
-	//     import "encoding/json"
-	//
-	//     cmd.TextMessageHandler = func(data []byte) {
-	//         var notification sprites.PortNotificationMessage
-	//         if err := json.Unmarshal(data, &notification); err != nil {
-	//             log.Printf("Failed to parse notification: %v", err)
-	//             return
-	//         }
-	//
-	//         switch notification.Type {
-	//         case "port_opened":
-	//             fmt.Printf("Port %d opened by PID %d\n", notification.Port, notification.PID)
-	//             // Start local proxy or take other action
-	//         case "port_closed":
-	//             fmt.Printf("Port %d closed by PID %d\n", notification.Port, notification.PID)
-	//             // Stop local proxy or take other action
-	//         }
-	//     }
-	TextMessageHandler func([]byte)
+	done     chan struct{}
+	err      error
+	closers  []io.Closer
+	stop     context.CancelFunc
 }
 
-// ttySize represents terminal dimensions
-type ttySize struct {
-	Rows uint16
-	Cols uint16
-}
-
-// Command returns a new Cmd to execute the named program with the given arguments on the sprite.
-func (s *Sprite) Command(name string, arg ...string) *Cmd {
-	cmd := &Cmd{
-		Path:   name,
-		Args:   append([]string{name}, arg...),
-		ctx:    context.Background(),
-		sprite: s,
-	}
-
-	return cmd
-}
-
-// CommandContext is like Command but includes a context.
-// The provided context is used to kill the process (by calling os.Process.Kill)
-// if the context becomes done before the command completes on its own.
-func (s *Sprite) CommandContext(ctx context.Context, name string, arg ...string) *Cmd {
-	if ctx == nil {
-		panic("sprite: CommandContext called with nil context")
-	}
-	cmd := s.Command(name, arg...)
-	cmd.ctx = ctx
-
-	return cmd
-}
-
-// String returns a human-readable description of c.
-// It is intended only for debugging.
 func (c *Cmd) String() string {
-	if c == nil {
-		return "<nil>"
+	if c.Path == "" {
+		return c.sprite + ": session " + c.sessionID
 	}
-
-	return fmt.Sprintf("%s %v", c.Path, c.Args[1:])
+	return c.sprite + ": " + strings.Join(c.Args, " ")
 }
 
-// ConnectionMode returns the connection mode used by this command.
-// Returns "control" for multiplexed control connections, "direct" for
-// direct WebSocket connections, or "" if Start() hasn't been called yet.
-func (c *Cmd) ConnectionMode() string {
+// SessionID returns the session ID that Attach and Kill take. It is set once
+// Start returns.
+func (c *Cmd) SessionID() string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.started {
-		return ""
-	}
-	if c.controlMode {
-		return "control"
-	}
-
-	return "direct"
+	return c.sessionID
 }
 
-// Run starts the specified command and waits for it to complete.
-func (c *Cmd) Run() error {
-	if err := c.Start(); err != nil {
+// Run runs the command and waits for it to exit. The Sprite kills the command
+// after timeout. A zero timeout means 30 seconds. A nonzero exit returns an
+// *ExitError.
+func (c *Cmd) Run(ctx context.Context, timeout time.Duration) error {
+	switch {
+	case c.started:
+		return errors.New("sprites: already started")
+	case c.Path == "":
+		return errors.New("sprites: Run needs a command; use RunStreaming to attach")
+	case c.Stdin != nil:
+		return errors.New("sprites: Run sends no stdin; use RunStreaming")
+	}
+	c.started = true
+	defer c.closeStreams()
+
+	params := ExecRunParams{Argv: Some(c.Args)}
+	if len(c.Env) > 0 {
+		env := make(map[string]string, len(c.Env))
+		for _, kv := range c.Env {
+			key, value, _ := strings.Cut(kv, "=")
+			env[key] = value
+		}
+		params.Env = Some(env)
+	}
+	if c.Dir != "" {
+		params.Dir = Some(c.Dir)
+	}
+	if c.User != "" {
+		params.User = Some(c.User)
+	}
+	if c.TTY {
+		params.Tty = Some(true)
+	}
+	if timeout > 0 {
+		params.TimeoutMs = Some(timeout.Milliseconds())
+	}
+
+	stream, err := c.exec.run(ctx, c.sprite, params)
+	if err != nil {
+		return err
+	}
+	stdout, stderr := orDiscard(c.Stdout), orDiscard(c.Stderr)
+
+	for event, err := range stream.All() {
+		if err != nil {
+			return err
+		}
+		switch e := event.(type) {
+		case *ExecOutputEvent:
+			w := stdout
+			if e.Type == ExecOutputEventTypeStderr {
+				w = stderr
+			}
+			if _, err := io.WriteString(w, e.Data); err != nil {
+				return err
+			}
+		case *ExecResultEvent:
+			if e.ExitStatus == nil {
+				return errors.New("sprites: exec ended without an exit status")
+			}
+			if *e.ExitStatus != 0 {
+				return &ExitError{Code: int(*e.ExitStatus)}
+			}
+			return nil
+		}
+	}
+	return errors.New("sprites: exec ended without an exit status")
+}
+
+// RunStreaming calls Start, then Wait.
+func (c *Cmd) RunStreaming(ctx context.Context) error {
+	if err := c.Start(ctx); err != nil {
 		return err
 	}
 
 	return c.Wait()
 }
 
-// Start starts the specified command but does not wait for it to complete.
-func (c *Cmd) Start() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
+// Output is like Run, but returns stdout. If Stderr is nil, a returned
+// *ExitError holds the command's stderr.
+func (c *Cmd) Output(ctx context.Context, timeout time.Duration) ([]byte, error) {
+	if c.Stdout != nil {
+		return nil, errors.New("sprites: Stdout already set")
+	}
 
+	var stdout, stderr bytes.Buffer
+	c.Stdout = &stdout
+	captured := c.Stderr == nil
+	if captured {
+		c.Stderr = &stderr
+	}
+
+	err := c.Run(ctx, timeout)
+	var exitErr *ExitError
+	if captured && errors.As(err, &exitErr) {
+		exitErr.Stderr = stderr.Bytes()
+	}
+
+	return stdout.Bytes(), err
+}
+
+// CombinedOutput is like Run but returns stdout and stderr combined.
+func (c *Cmd) CombinedOutput(ctx context.Context, timeout time.Duration) ([]byte, error) {
+	if c.Stdout != nil || c.Stderr != nil {
+		return nil, errors.New("sprites: Stdout or Stderr already set")
+	}
+
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	err := c.Run(ctx, timeout)
+
+	return out.Bytes(), err
+}
+
+// StdinPipe returns a pipe to the command's stdin. Closing it sends EOF.
+func (c *Cmd) StdinPipe() (io.WriteCloser, error) {
+	if c.Stdin != nil || c.started {
+		return nil, errors.New("sprites: StdinPipe after Stdin was set or the command started")
+	}
+
+	r, w := io.Pipe()
+	c.Stdin, c.stdin = r, r
+
+	return w, nil
+}
+
+// StdoutPipe returns a pipe from the command's stdout. It is closed when the
+// command exits.
+func (c *Cmd) StdoutPipe() (io.ReadCloser, error) {
+	if c.Stdout != nil || c.started {
+		return nil, errors.New("sprites: StdoutPipe after Stdout was set or the command started")
+	}
+
+	r, w := io.Pipe()
+	c.Stdout = w
+	c.closers = append(c.closers, w)
+
+	return r, nil
+}
+
+// StderrPipe returns a pipe from the command's stderr. It is closed when the
+// command exits.
+func (c *Cmd) StderrPipe() (io.ReadCloser, error) {
+	if c.Stderr != nil || c.started {
+		return nil, errors.New("sprites: StderrPipe after Stderr was set or the command started")
+	}
+
+	r, w := io.Pipe()
+	c.Stderr = w
+	c.closers = append(c.closers, w)
+
+	return r, nil
+}
+
+// Start starts the command and returns once the Sprite accepts it. If ctx is
+// done before the command exits, the commaned is Canceled.
+func (c *Cmd) Start(ctx context.Context) error {
 	if c.started {
-		return errors.New("sprite: already started")
+		return errors.New("sprites: already started")
 	}
-	c.started = true
-
-	// Close any existing pipes on error
-	closeDescriptors := func(closers []io.Closer) {
-		for _, fd := range closers {
-			fd.Close()
-		}
+	if c.Path == "" && c.sessionID == "" {
+		return errors.New("sprites: no command")
 	}
-
-	// For attach operations, ensure we know the sprite's version to select the right endpoint
-	if c.sessionID != "" && c.sprite.client.SpriteVersion() == "" {
-		if err := c.sprite.client.FetchVersion(c.ctx, c.sprite.name); err != nil {
-			closeDescriptors(c.closers)
-			return fmt.Errorf("failed to fetch sprite version: %w", err)
-		}
-	}
-
-	var controlConn *controlConn
-	usingControl := false
-
-	// Check if sprite supports control connections, if not known yet
-	if c.sprite.ensureControlSupport(c.ctx) {
-		// Try to use control connection
-		pool := c.sprite.client.getOrCreatePool(c.sprite.name)
-		var err error
-		controlConn, err = pool.checkout(c.ctx)
-
-		if err == nil && controlConn != nil {
-			// Successfully got a control connection
-			usingControl = true
-			c.controlMode = true
-			dbg("sprites: using control conn for exec", "sprite", c.sprite.name)
-		}
-	}
-
-	// Build WebSocket URL
-	wsURL, err := c.buildWebSocketURL()
-	if err != nil {
-		if controlConn != nil {
-			pool := c.sprite.client.getOrCreatePool(c.sprite.name)
-			pool.checkin(controlConn)
-		}
-		closeDescriptors(c.closers)
-
+	c.started, c.ctx = true, ctx
+	if err := c.ctx.Err(); err != nil {
+		c.closeStreams()
 		return err
 	}
 
-	// Create HTTP request (for Request field, even though we may not dial)
-	req, err := http.NewRequestWithContext(c.ctx, "GET", wsURL.String(), nil)
-	if err != nil {
-		if controlConn != nil {
-			pool := c.sprite.client.getOrCreatePool(c.sprite.name)
-			pool.checkin(controlConn)
-		}
-		closeDescriptors(c.closers)
-
+	readCtx, stop := context.WithCancel(context.WithoutCancel(c.ctx))
+	c.stop = stop
+	if err := c.dial(readCtx); err != nil {
+		stop()
+		c.closeStreams()
 		return err
 	}
-	req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.sprite.client.token))
-	req.Header.Set("User-Agent", c.sprite.client.userAgent)
-	applyClientSignalHeaders(req.Header, c.sprite.client.clientSignals)
 
-	// Create WebSocket command
-	var args []string
-	if len(c.Args) > 1 {
-		args = c.Args[1:]
-	}
-	c.wsCmd = newWSCmdContext(c.ctx, req, c.Path, args...)
-	c.wsCmd.dialContext = c.sprite.client.netDialContext
-
-	// If using control connection, provide the existing WebSocket
-	if usingControl {
-		c.wsCmd.existingConn = controlConn.ws
-		c.wsCmd.usingControl = true
-		c.wsCmd.controlConn = controlConn
-	}
-
-	// Set up I/O
-	c.setupIO()
-
-	// Set TTY mode and attach flag
-	c.wsCmd.Tty = c.tty
-	c.wsCmd.IsAttach = c.sessionID != ""
-	c.wsCmd.AttachSessionID = c.sessionID
-	c.wsCmd.OutputOffset = c.outputOffset
-
-	// Set environment and directory
-	c.wsCmd.Env = c.Env
-	c.wsCmd.Dir = c.Dir
-
-	// Set text message handler if provided
-	if c.TextMessageHandler != nil {
-		c.wsCmd.TextMessageHandler = c.TextMessageHandler
-	}
-
-	// Start goroutines for pipe handling
-	for _, fn := range c.goroutines {
-		go fn()
-	}
-
-	// Start the WebSocket command
-	if err := c.wsCmd.Start(); err != nil {
-		// Check for 404 - sprite may need legacy endpoint format
-		if c.sessionID != "" && !c.sprite.useLegacyExecEndpoint && strings.Contains(err.Error(), "HTTP 404") {
-			// Mark sprite as requiring legacy format and force TTY mode
-			c.sprite.useLegacyExecEndpoint = true
-			c.tty = true
-
-			// Rebuild URL with legacy query parameter format
-			wsURL, err = c.buildWebSocketURL()
-			if err != nil {
-				closeDescriptors(c.closers)
-				return err
-			}
-
-			// Create new request and wsCmd for retry
-			req, err = http.NewRequestWithContext(c.ctx, "GET", wsURL.String(), nil)
-			if err != nil {
-				closeDescriptors(c.closers)
-				return err
-			}
-			req.Header.Set("Authorization", fmt.Sprintf("Bearer %s", c.sprite.client.token))
-			req.Header.Set("User-Agent", c.sprite.client.userAgent)
-			applyClientSignalHeaders(req.Header, c.sprite.client.clientSignals)
-
-			c.wsCmd = newWSCmdContext(c.ctx, req, c.Path, args...)
-			c.wsCmd.dialContext = c.sprite.client.netDialContext
-			c.setupIO()
-			c.wsCmd.Tty = c.tty
-			c.wsCmd.IsAttach = true
-			c.wsCmd.AttachSessionID = c.sessionID
-			c.wsCmd.OutputOffset = c.outputOffset
-			if c.TextMessageHandler != nil {
-				c.wsCmd.TextMessageHandler = c.TextMessageHandler
-			}
-
-			// Retry with legacy endpoint
-			if retryErr := c.wsCmd.Start(); retryErr != nil {
-				closeDescriptors(c.closers)
-				return fmt.Errorf("failed to start sprite command: %w", retryErr)
-			}
-
-			return nil
-		}
-
-		if controlConn != nil {
-			pool := c.sprite.client.getOrCreatePool(c.sprite.name)
-			pool.checkin(controlConn)
-		}
-		closeDescriptors(c.closers)
-
-		return fmt.Errorf("failed to start sprite command: %w", err)
-	}
-
-	// Store control connection for cleanup in Wait()
-	if usingControl {
-		c.controlConn = controlConn
-	}
+	c.done = make(chan struct{})
+	go c.read(readCtx)
+	go c.copyStdin(readCtx)
+	go c.watch()
 
 	return nil
 }
 
-// Wait waits for the command to exit and waits for any copying to stdin or
-// copying from stdout or stderr to complete.
+// Wait waits for a started command to exit. A nonzero exit returns an
+// *ExitError. A canceled command returns the context's error.
 func (c *Cmd) Wait() error {
+	if c.done == nil {
+		return errors.New("sprites: Wait needs Start")
+	}
 	c.mu.Lock()
-	if !c.started {
-		c.mu.Unlock()
-		return ErrNotStarted
-	}
 	if c.finished {
-		err := c.waitErr
 		c.mu.Unlock()
-		return err
+		return errors.New("sprites: Wait was already called")
 	}
+	c.finished = true
 	c.mu.Unlock()
 
-	// Wait for the command
-	if c.wsCmd == nil {
-		return errors.New("sprite: command not fully initialized")
-	}
-	err := c.wsCmd.Wait()
-
-	// Get exit code
-	c.exitCode = c.wsCmd.ExitCode()
-
-	// Close write end of stdin pipe
-	if c.stdinPipe != nil {
-		c.stdinPipe.Close()
-	}
-
-	// Wait for I/O goroutines
-	var copyError error
-	for _, fn := range c.goroutines {
-		if err := fn(); err != nil && copyError == nil {
-			copyError = err
+	<-c.done
+	c.stop()
+	if c.canceled.Load() {
+		var exitErr *ExitError
+		if c.err == nil || errors.As(c.err, &exitErr) {
+			return c.ctx.Err()
 		}
 	}
 
-	// Close all descriptors
-	for _, closer := range c.closers {
-		closer.Close()
+	return c.err
+}
+
+// Resize resizes the command's terminal.
+func (c *Cmd) Resize(rows, cols int) error {
+	if !c.TTY {
+		return errors.New("sprites: Resize needs a TTY")
 	}
 
-	// Clean up control connection if we used one
-	if c.controlConn != nil {
-		c.controlConn.sendRelease()
-		pool := c.sprite.client.getOrCreatePool(c.sprite.name)
-		pool.checkin(c.controlConn)
-		dbg("sprites: returned control conn after exec", "sprite", c.sprite.name)
-		c.controlConn = nil
+	return c.control(map[string]any{"type": "resize", "rows": rows, "cols": cols})
+}
+
+// Signal sends signal to a started command.
+func (c *Cmd) Signal(signal Signal) error {
+	return c.control(map[string]any{"type": "signal", "signal": signal})
+}
+
+func (c *Cmd) control(message map[string]any) error {
+	data, err := json.Marshal(message)
+	if err != nil {
+		return err
 	}
+
+	return c.write(websocket.MessageText, data)
+}
+
+func (c *Cmd) write(typ websocket.MessageType, data []byte) error {
+	c.mu.Lock()
+	conn := c.conn
+	c.mu.Unlock()
+	if conn == nil {
+		return errors.New("sprites: not started")
+	}
+
+	return writeMessage(conn, typ, data)
+}
+
+// kill is the default Cancel. It sends KILL over the session. If the session is
+// disconnected, it uses the Kill endpoint.
+func (c *Cmd) kill() error {
+	if err := c.Signal(SignalKILL); err == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.ctx), execKillWait)
+	defer cancel()
+	_, err := c.exec.Kill(ctx, c.sprite, c.SessionID(), ExecKillParams{Signal: SignalKILL})
+	return err
+}
+
+// watch calls Cancel when the context is done. If the command has not exited
+// within execKillWait, it stops reading.
+func (c *Cmd) watch() {
+	select {
+	case <-c.done:
+	case <-c.ctx.Done():
+		select {
+		case <-c.done:
+			return
+		default:
+		}
+		c.canceled.Store(true)
+		if c.Cancel != nil {
+			c.Cancel()
+		}
+		select {
+		case <-c.done:
+		case <-time.After(execKillWait):
+			c.stop()
+		}
+	}
+}
+
+// dial connects to the exec socket and waits for session_info. It starts the
+// command or reattaches past the output already received.
+func (c *Cmd) dial(ctx context.Context) error {
+	query := url.Values{}
+	c.mu.Lock()
+	sessionID, offset := c.sessionID, c.offset
+	c.mu.Unlock()
+	if sessionID != "" {
+		query.Set("id", sessionID)
+		if offset > 0 {
+			query.Set("output_offset", strconv.FormatInt(offset, 10))
+		}
+	} else {
+		query["cmd"] = c.Args
+		query["env"] = c.Env
+		if c.Dir != "" {
+			query.Set("dir", c.Dir)
+		}
+		if c.User != "" {
+			query.Set("user", c.User)
+		}
+		if c.TTY {
+			query.Set("tty", "true")
+			if c.Rows > 0 && c.Cols > 0 {
+				query.Set("rows", strconv.Itoa(c.Rows))
+				query.Set("cols", strconv.Itoa(c.Cols))
+			}
+		}
+	}
+
+	dialCtx, cancel := context.WithCancel(c.ctx)
+	defer cancel()
+
+	conn, err := c.exec.client.dialWebSocket(
+		dialCtx, "/sprites/"+url.PathEscape(c.sprite)+"/exec", query, nil,
+	)
+	if err != nil {
+		return err
+	}
+	conn.SetReadLimit(execReadLimit)
+
+	timer := time.AfterFunc(wsDialTimeout, func() { conn.CloseNow() })
+	typ, data, err := conn.Read(ctx)
+	if !timer.Stop() {
+		return errors.New("sprites: timed out waiting for session_info")
+	}
+	if err != nil {
+		conn.CloseNow()
+		return closeError(err)
+	}
+	var info struct {
+		Type      string `json:"type"`
+		SessionID string `json:"session_id"`
+		TTY       bool   `json:"tty"`
+	}
+	if typ != websocket.MessageText ||
+		json.Unmarshal(data, &info) != nil ||
+		info.Type != "session_info" {
+		conn.CloseNow()
+		return fmt.Errorf("sprites: expected session_info, got %q", data)
+	}
+
+	alive := make(chan struct{})
+	c.lost.Store(false)
+	go keepAlive(conn, alive, &c.lost, &c.busy)
 
 	c.mu.Lock()
-	c.finished = true
-
-	// Determine final error
-	if err != nil {
-		c.waitErr = err
-	} else if c.exitCode == -1 {
-		// Exit code -1 means we never received an exit code - connection was lost
-		c.waitErr = correlate(errors.New("connection closed"), c.wsCmd.requestID, c.wsCmd.SessionID())
-	} else if c.exitCode != 0 {
-		// Server sent a non-zero exit code
-		c.waitErr = &ExitError{Code: c.exitCode}
-	} else if copyError != nil {
-		c.waitErr = copyError
+	if c.conn == nil {
+		c.TTY = info.TTY
 	}
-
-	err = c.waitErr
+	if c.redialed != nil {
+		close(c.redialed)
+	}
+	c.conn, c.alive, c.redialed, c.sessionID = conn, alive, make(chan struct{}), info.SessionID
 	c.mu.Unlock()
+
+	return nil
+}
+
+// reattach redials with exponential backoff, up to execReattaches times.
+func (c *Cmd) reattach(ctx context.Context) error {
+	delay := &backoff.ExponentialBackOff{
+		InitialInterval: execInitialBackoff,
+		Multiplier:      2,
+		MaxInterval:     execMaxBackoff,
+	}
+	_, err := backoff.Retry(ctx, func() (struct{}, error) {
+		err := c.dial(ctx)
+		if err != nil && !retryableDial(ctx, err) {
+			return struct{}{}, backoff.Permanent(err)
+		}
+		return struct{}{}, err
+	}, backoff.WithBackOff(delay), backoff.WithMaxTries(execReattaches), backoff.WithMaxElapsedTime(0))
 
 	return err
 }
 
-// Output runs the command and returns its standard output.
-func (c *Cmd) Output() ([]byte, error) {
-	if c.Stdout != nil {
-		return nil, errors.New("sprite: Stdout already set")
-	}
-	var stdout []byte
-	c.Stdout = &outputBuffer{bytes: &stdout}
+// read delivers output until the command exits or the session fails. It
+// reattaches if the connection drops. On return, it sets c.err and closes
+// c.done.
+func (c *Cmd) read(ctx context.Context) {
+	defer close(c.done)
+	defer c.closeStreams()
 
-	err := c.Run()
-
-	return stdout, err
-}
-
-// CombinedOutput runs the command and returns its combined standard
-// output and standard error.
-func (c *Cmd) CombinedOutput() ([]byte, error) {
-	if c.Stdout != nil {
-		return nil, errors.New("sprite: Stdout already set")
-	}
-	if c.Stderr != nil {
-		return nil, errors.New("sprite: Stderr already set")
-	}
-	var b []byte
-	out := &outputBuffer{bytes: &b}
-	c.Stdout = out
-	c.Stderr = out
-
-	err := c.Run()
-
-	return b, err
-}
-
-// StdinPipe returns a pipe that will be connected to the command's
-// standard input when the command starts.
-func (c *Cmd) StdinPipe() (io.WriteCloser, error) {
-	if c.Stdin != nil {
-		return nil, errors.New("sprite: Stdin already set")
-	}
-	if c.started {
-		return nil, errors.New("sprite: StdinPipe after process started")
-	}
-	pr, pw := io.Pipe()
-	c.Stdin = pr
-	wp := &writePipe{WriteCloser: pw}
-	c.stdinPipe = wp
-	c.closers = append(c.closers, pr)
-
-	return wp, nil
-}
-
-// StdoutPipe returns a pipe that will be connected to the command's
-// standard output when the command starts.
-func (c *Cmd) StdoutPipe() (io.ReadCloser, error) {
-	if c.Stdout != nil {
-		return nil, errors.New("sprite: Stdout already set")
-	}
-	if c.started {
-		return nil, errors.New("sprite: StdoutPipe after process started")
-	}
-	pr, pw := io.Pipe()
-	c.Stdout = pw
-	rp := &readPipe{ReadCloser: pr}
-	c.stdoutPipe = rp
-	c.closers = append(c.closers, pw)
-
-	return rp, nil
-}
-
-// StderrPipe returns a pipe that will be connected to the command's
-// standard error when the command starts.
-func (c *Cmd) StderrPipe() (io.ReadCloser, error) {
-	if c.Stderr != nil {
-		return nil, errors.New("sprite: Stderr already set")
-	}
-	if c.started {
-		return nil, errors.New("sprite: StderrPipe after process started")
-	}
-	pr, pw := io.Pipe()
-	c.Stderr = pw
-	rp := &readPipe{ReadCloser: pr}
-	c.stderrPipe = rp
-	c.closers = append(c.closers, pw)
-
-	return rp, nil
-}
-
-// SetTTY enables or disables TTY mode for the command.
-// When TTY mode is enabled, the command runs with a pseudo-terminal.
-func (c *Cmd) SetTTY(enable bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.started {
-		panic("sprite: SetTTY after process started")
-	}
-	c.tty = enable
-}
-
-// SetOutputOffset sets the number of stdout and stderr payload bytes already
-// delivered by a non-TTY attachment.
-func (c *Cmd) SetOutputOffset(offset int64) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if c.started {
-		panic("sprite: SetOutputOffset after process started")
-	}
-	if offset < 0 {
-		panic("sprite: SetOutputOffset called with a negative offset")
-	}
-	c.outputOffset = &offset
-}
-
-// SetTTYSize sets the terminal size for TTY mode.
-// If called before Start(), it sets the initial size.
-// If called after Start(), it resizes the running terminal.
-func (c *Cmd) SetTTYSize(rows, cols uint16) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if !c.tty {
-		return errors.New("sprite: SetTTYSize called but TTY mode not enabled")
+	stdout, stderr := orDiscard(c.Stdout), orDiscard(c.Stderr)
+	var writeErr error
+	output := func(w io.Writer, p []byte) {
+		c.busy.Store(true)
+		_, err := w.Write(p)
+		c.busy.Store(false)
+		if err != nil && writeErr == nil {
+			writeErr = err
+		}
+		c.mu.Lock()
+		c.offset += int64(len(p))
+		c.mu.Unlock()
 	}
 
-	// If process is already started, resize the running terminal
-	if c.started && !c.finished {
-		if c.wsCmd == nil {
-			return errors.New("sprite: command not fully initialized")
+	for {
+		c.mu.Lock()
+		conn, alive := c.conn, c.alive
+		c.mu.Unlock()
+
+		typ, data, err := conn.Read(ctx)
+		if err != nil {
+			close(alive)
+			conn.CloseNow()
+			lost := c.lost.Load()
+			dropErr := closeError(err)
+			if lost {
+				dropErr = errors.New("sprites: exec connection lost")
+			}
+			if ctx.Err() == nil && retryableDial(ctx, err) {
+				reattachErr := c.reattach(ctx)
+				if reattachErr == nil {
+					continue
+				}
+				dropErr = fmt.Errorf("%w; reattach failed: %w", dropErr, reattachErr)
+			}
+			c.err = dropErr
+			return
 		}
 
-		return c.wsCmd.Resize(cols, rows)
-	}
-
-	// Otherwise set the initial size
-	c.ttySize = &ttySize{Rows: rows, Cols: cols}
-
-	return nil
-}
-
-// Resize changes the terminal size of a running TTY command.
-// Deprecated: Use SetTTYSize instead, which works both before and after Start().
-func (c *Cmd) Resize(rows, cols uint16) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if !c.started {
-		return errors.New("sprite: Resize before process started")
-	}
-	if !c.tty {
-		return errors.New("sprite: Resize called but TTY mode not enabled")
-	}
-	if c.finished {
-		return errors.New("sprite: Resize after process finished")
-	}
-	if c.wsCmd == nil {
-		return errors.New("sprite: command not fully initialized")
-	}
-
-	return c.wsCmd.Resize(cols, rows)
-}
-
-// Signal sends a signal to the remote process.
-// If the server supports WebSocket signals (advertised via X-Sprite-Capabilities header),
-// it sends the signal over the existing WebSocket connection. Otherwise, it falls back
-// to an HTTP POST request to the kill endpoint.
-// Valid signal names: INT, TERM, HUP, KILL, QUIT, USR1, USR2
-func (c *Cmd) Signal(signal string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if !c.started {
-		return errors.New("sprite: Signal before process started")
-	}
-	if c.finished {
-		return errors.New("sprite: Signal after process finished")
-	}
-
-	// Use WebSocket if server supports it
-	if c.wsCmd.HasCapability("signal") {
-		return c.wsCmd.Signal(signal)
-	}
-
-	// Fall back to HTTP POST
-	// Use session ID from attach or from session_info message
-	sessID := c.sessionID
-	if sessID == "" {
-		sessID = c.wsCmd.SessionID()
-	}
-	if sessID == "" {
-		return errors.New("sprite: no session ID for HTTP signal fallback")
-	}
-
-	return c.sprite.client.signalSession(c.ctx, c.sprite.name, sessID, signal)
-}
-
-// ExitCode returns the exit code of the exited process, or -1
-// if the process hasn't exited or was terminated by a signal.
-func (c *Cmd) ExitCode() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	if !c.finished {
-		return -1
-	}
-
-	return c.exitCode
-}
-
-// buildWebSocketURL constructs the WebSocket URL for the exec endpoint
-func (c *Cmd) buildWebSocketURL() (*url.URL, error) {
-	baseURL := c.sprite.client.baseURL
-
-	// Convert HTTP(S) to WS(S)
-	if baseURL[:4] == "http" {
-		baseURL = "ws" + baseURL[4:]
-	}
-
-	// Parse base URL
-	u, err := url.Parse(baseURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid base URL: %w", err)
-	}
-
-	// Build query parameters
-	q := u.Query()
-
-	// Build path - endpoint format depends on server version and cached preference
-	if c.sessionID != "" {
-		// Use legacy format if sprite is known to require it, or if version doesn't support path attach
-		if c.sprite.useLegacyExecEndpoint || !c.sprite.client.supportsPathAttach() {
-			// Legacy format: query parameter
-			u.Path = fmt.Sprintf("/v1/sprites/%s/exec", c.sprite.name)
-			q.Set("id", c.sessionID)
-		} else {
-			// New format: path parameter (try first)
-			u.Path = fmt.Sprintf("/v1/sprites/%s/exec/%s", c.sprite.name, c.sessionID)
+		code, exited, err := c.frame(typ, data, stdout, stderr, output)
+		if err != nil {
+			close(alive)
+			conn.CloseNow()
+			c.err = err
+			return
 		}
-	} else {
-		u.Path = fmt.Sprintf("/v1/sprites/%s/exec", c.sprite.name)
+		if exited {
+			close(alive)
+			conn.Close(websocket.StatusNormalClosure, "")
+			switch {
+			case writeErr != nil:
+				c.err = writeErr
+			case code != 0:
+				c.err = &ExitError{Code: code}
+			}
+			return
+		}
 	}
+}
 
-	// Add command arguments (only for new commands, not attach)
-	if c.sessionID == "" {
-		for i, arg := range c.Args {
-			q.Add("cmd", arg)
-			if i == 0 {
-				q.Set("path", arg)
+// frame handles one message. If the command exited, it returns the exit code
+// and true.
+func (c *Cmd) frame(
+	typ websocket.MessageType,
+	data []byte,
+	stdout, stderr io.Writer,
+	output func(io.Writer, []byte),
+) (int, bool, error) {
+	if typ == websocket.MessageText {
+		var message struct {
+			Type     string `json:"type"`
+			ExitCode int    `json:"exit_code"`
+			Error    string `json:"error"`
+		}
+		if json.Unmarshal(data, &message) != nil {
+			return 0, false, nil
+		}
+		switch message.Type {
+		case "exit":
+			return message.ExitCode, true, nil
+		case "error":
+			return 0, false, sessionError(message.Error)
+		}
+		return 0, false, nil
+	}
+	if c.TTY {
+		output(stdout, data)
+		return 0, false, nil
+	}
+	if len(data) == 0 {
+		return 0, false, errors.New("sprites: empty exec frame")
+	}
+	switch data[0] {
+	case frameStdout:
+		output(stdout, data[1:])
+	case frameStderr:
+		output(stderr, data[1:])
+	case frameExit:
+		if len(data) != 2 {
+			return 0, false, fmt.Errorf("sprites: malformed exit frame %v", data)
+		}
+		return int(data[1]), true, nil
+	}
+	return 0, false, nil
+}
+
+// copyStdin sends Stdin to the session, followed by EOF.
+func (c *Cmd) copyStdin(ctx context.Context) {
+	if c.Stdin == nil {
+		if !c.TTY && c.Path != "" {
+			c.send(ctx, []byte{frameStdinEOF})
+		}
+		return
+	}
+	buf := make([]byte, 32<<10)
+	for ctx.Err() == nil {
+		n, err := c.Stdin.Read(buf[1:])
+		if n > 0 {
+			frame := buf[1 : 1+n]
+			if !c.TTY {
+				buf[0] = frameStdin
+				frame = buf[:1+n]
+			}
+			if c.send(ctx, frame) != nil {
+				return
 			}
 		}
-	}
-
-	// Add environment variables
-	for _, env := range c.Env {
-		q.Add("env", env)
-	}
-
-	// Add working directory
-	if c.Dir != "" {
-		q.Set("dir", c.Dir)
-	}
-
-	// Add TTY settings
-	if c.tty {
-		q.Set("tty", "true")
-		if c.ttySize != nil {
-			q.Set("rows", fmt.Sprintf("%d", c.ttySize.Rows))
-			q.Set("cols", fmt.Sprintf("%d", c.ttySize.Cols))
+		if err != nil {
+			if !c.TTY {
+				c.send(ctx, []byte{frameStdinEOF})
+			}
+			return
 		}
 	}
-
-	// Add control mode flag
-	if c.controlMode {
-		q.Set("cc", "true")
-	}
-	if c.outputOffset != nil {
-		q.Set("output_offset", fmt.Sprintf("%d", *c.outputOffset))
-	}
-
-	// Add stdin parameter so the server knows whether to expect input
-	if c.Stdin == nil {
-		q.Set("stdin", "false")
-	} else {
-		q.Set("stdin", "true")
-	}
-
-	u.RawQuery = q.Encode()
-
-	return u, nil
 }
 
-// setupIO configures I/O for the WebSocket command
-func (c *Cmd) setupIO() {
-	// Set stdin
-	if c.Stdin == nil {
-		c.wsCmd.Stdin = nil
-	} else {
-		c.wsCmd.Stdin = c.Stdin
-	}
-
-	// Set stdout
-	if c.Stdout == nil {
-		c.wsCmd.Stdout = nil
-	} else {
-		c.wsCmd.Stdout = c.Stdout
-	}
-
-	// Set stderr
-	if c.Stderr == nil {
-		c.wsCmd.Stderr = nil
-	} else {
-		c.wsCmd.Stderr = c.Stderr
+func (c *Cmd) send(ctx context.Context, data []byte) error {
+	for {
+		c.mu.Lock()
+		conn, redialed := c.conn, c.redialed
+		c.mu.Unlock()
+		err := writeMessage(conn, websocket.MessageBinary, data)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-redialed:
+		case <-c.done:
+			return err
+		case <-ctx.Done():
+			return err
+		}
 	}
 }
 
-// ExitError reports an unsuccessful exit by a command.
-type ExitError struct {
-	Code int
-}
-
-func (e *ExitError) Error() string {
-	return fmt.Sprintf("exit status %d", e.Code)
-}
-
-// ExitCode returns the exit code of the exited process.
-func (e *ExitError) ExitCode() int {
-	return e.Code
-}
-
-// writePipe wraps an io.WriteCloser to prevent double closes
-type writePipe struct {
-	io.WriteCloser
-	mu     sync.Mutex
-	closed bool
-}
-
-func (p *writePipe) Close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.closed && p.WriteCloser != nil {
-		p.closed = true
-		return p.WriteCloser.Close()
+func (c *Cmd) closeStreams() {
+	for _, closer := range c.closers {
+		closer.Close()
 	}
-
-	return nil
-}
-
-// readPipe wraps an io.ReadCloser to prevent double closes
-type readPipe struct {
-	io.ReadCloser
-	mu     sync.Mutex
-	closed bool
-}
-
-func (p *readPipe) Close() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if !p.closed && p.ReadCloser != nil {
-		p.closed = true
-		return p.ReadCloser.Close()
+	if c.stdin != nil {
+		c.stdin.CloseWithError(io.ErrClosedPipe)
 	}
-
-	return nil
 }
 
-// outputBuffer is a thread-safe buffer for capturing output
-type outputBuffer struct {
-	bytes *[]byte
-	mu    sync.Mutex
+func sessionError(message string) error {
+	if message == "" {
+		message = "exec failed"
+	}
+	return errors.New("sprites: " + message)
 }
 
-func (b *outputBuffer) Write(p []byte) (n int, err error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	*b.bytes = append(*b.bytes, p...)
+// closeError describes a session that closed before the command exited.
+func closeError(err error) error {
+	if closeErr, ok := errors.AsType[websocket.CloseError](err); ok {
+		return sessionClosed{closeErr}
+	}
+	return err
+}
 
-	return len(p), nil
+type sessionClosed struct{ websocket.CloseError }
+
+func (e sessionClosed) Error() string {
+	if e.Code == websocket.StatusNormalClosure {
+		return "sprites: exec session closed without an exit status"
+	}
+	return fmt.Sprintf("sprites: exec session closed: %s (%d)", e.Reason, e.Code)
+}
+
+func (e sessionClosed) Unwrap() error { return e.CloseError }
+
+func orDiscard(w io.Writer) io.Writer {
+	if w == nil {
+		return io.Discard
+	}
+	return w
 }
