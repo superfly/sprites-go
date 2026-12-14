@@ -88,6 +88,7 @@ func (s *Sprite) ensureControlSupport(ctx context.Context) bool {
 		s.controlChecked = true
 		s.controlMu.Unlock()
 		dbg("sprites: control disabled by client option", "sprite", s.name)
+
 		return false
 	}
 
