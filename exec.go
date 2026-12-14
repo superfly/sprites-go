@@ -203,13 +203,11 @@ func (c *Cmd) Start() error {
 		}
 	}
 
-	// Check if sprite supports control connections (lazy check on first use)
-	c.sprite.ensureControlSupport(c.ctx)
-
 	var controlConn *controlConn
 	usingControl := false
 
-	if c.sprite.supportsControl {
+	// Check if sprite supports control connections, if not known yet
+	if c.sprite.ensureControlSupport(c.ctx) {
 		// Try to use control connection
 		pool := c.sprite.client.getOrCreatePool(c.sprite.name)
 		var err error

@@ -483,15 +483,14 @@ func (ps *ProxySession) acceptLoop() {
 func (ps *ProxySession) handleConnection(localConn net.Conn) {
 	defer localConn.Close()
 
-	// Check if sprite supports control connections (lazy check on first use)
+	// Sprite() checks whether the sprite supports control connections
 	sprite := ps.client.Sprite(ps.spriteName)
-	sprite.ensureControlSupport(ps.ctx)
 
 	var remoteConn net.Conn
 	var err error
 	addr := net.JoinHostPort(ps.RemoteHost, strconv.Itoa(ps.RemotePort))
 
-	if sprite.supportsControl {
+	if sprite.controlSupported() {
 		// Try to use control connection
 		pool := ps.client.getOrCreatePool(ps.spriteName)
 		controlConn, checkoutErr := pool.checkout(ps.ctx)

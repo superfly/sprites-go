@@ -153,8 +153,10 @@ func WithHTTPClient(client *http.Client) Option {
 	}
 }
 
-// WithControlInitTimeout sets how long Sprite() will wait to establish a control connection
-// before falling back to legacy endpoint API for that Sprite. Defaults to 2s.
+// WithControlInitTimeout sets how long the SDK waits for a control connection when
+// it checks whether a sprite supports them, in Sprite() and before an operation
+// until the sprite has answered. Without an answer by then, that operation uses
+// the legacy endpoint API. Defaults to 2s.
 func WithControlInitTimeout(d time.Duration) Option {
 	return func(c *Client) {
 		c.controlInitTimeout = d
@@ -185,9 +187,7 @@ func (c *Client) Sprite(name string) *Sprite {
 		client: c,
 	}
 	// Attempt to establish control connection upfront; block until success or timeout/404
-	ctx, cancel := context.WithTimeout(context.Background(), c.controlInitTimeout)
-	defer cancel()
-	s.ensureControlSupport(ctx)
+	s.ensureControlSupport(context.Background())
 
 	return s
 }
@@ -200,9 +200,7 @@ func (c *Client) SpriteWithOrg(name string, org *OrganizationInfo) *Sprite {
 		client: c,
 		org:    org,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), c.controlInitTimeout)
-	defer cancel()
-	s.ensureControlSupport(ctx)
+	s.ensureControlSupport(context.Background())
 
 	return s
 }
