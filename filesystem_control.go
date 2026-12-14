@@ -696,7 +696,7 @@ func (s *Sprite) FsStatControl(ctx context.Context, filePath string, opts ...FsC
 // Helper methods for control channel operations
 
 func (s *Sprite) checkoutControlConn(ctx context.Context) (*controlConn, error) {
-	if !s.supportsControl {
+	if !s.controlSupported() {
 		return nil, fmt.Errorf("sprite does not support control connections")
 	}
 

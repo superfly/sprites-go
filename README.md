@@ -159,6 +159,9 @@ err := cmd.Run()
 // Command will be killed if context times out
 ```
 
+Starting a command also starts its sprite if it is not running. `Start` waits up
+to five minutes for that, so use a context to give up sooner.
+
 ### TTY Support
 
 Enable TTY mode for interactive commands:

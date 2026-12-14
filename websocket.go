@@ -61,6 +61,23 @@ const (
 	wsWriteWait    = 10 * time.Second // Time allowed to write a message
 )
 
+// connectTimeout bounds reaching the server, so that an unreachable one is
+// reported well before startHandshakeTimeout.
+const connectTimeout = 30 * time.Second
+
+// How long a command's connection may take in all. These are variables so tests
+// need not wait for them.
+var (
+	// A new command starts its sprite if it is not running. One that has not
+	// been used in a long time is rebuilt from its stored data first, for which
+	// the API allows five minutes.
+	startHandshakeTimeout = 5 * time.Minute
+
+	// A session to attach to is in a sprite that is already running. Callers
+	// retry after a dropped connection, so a stalled attempt must end soon.
+	attachHandshakeTimeout = 30 * time.Second
+)
+
 // ControlMessage represents control messages sent over the WebSocket
 type ControlMessage struct {
 	Type   string `json:"type"`
@@ -251,9 +268,13 @@ func (c *wsCmd) start() {
 	} else {
 		// Dial new connection (legacy direct WebSocket path)
 		dialer := *websocket.DefaultDialer
-		dialer.HandshakeTimeout = 30 * time.Second
+		dialer.HandshakeTimeout = startHandshakeTimeout
+		if c.IsAttach {
+			dialer.HandshakeTimeout = attachHandshakeTimeout
+		}
 		dialer.ReadBufferSize = 1024 * 1024
 		dialer.WriteBufferSize = 1024 * 1024
+		dialer.NetDialContext = (&net.Dialer{Timeout: connectTimeout}).DialContext
 		if c.dialContext != nil {
 			dialer.NetDialContext = c.dialContext
 		}

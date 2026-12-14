@@ -103,7 +103,29 @@ func (p *controlPool) checkout(ctx context.Context) (*controlConn, error) {
 		conn.mu.Unlock()
 	}
 
-	// No idle connections — check if we can dial a new one
+	// No idle connections — dial a new one
+	return p.dialLocked(ctx, true)
+}
+
+// probe dials a connection to learn whether the sprite accepts control
+// connections, and keeps it in the pool for the next checkout.
+func (p *controlPool) probe(ctx context.Context) error {
+	p.mu.Lock()
+
+	if p.closed {
+		p.mu.Unlock()
+		return fmt.Errorf("pool is closed")
+	}
+
+	_, err := p.dialLocked(ctx, false)
+
+	return err
+}
+
+// dialLocked dials a new connection into the pool within maxPoolSize, checked
+// out to the caller if busy is set. The caller holds p.mu, which dialLocked
+// releases before dialing and does not hold on return.
+func (p *controlPool) dialLocked(ctx context.Context, busy bool) (*controlConn, error) {
 	if len(p.conns)+p.pendingDials >= maxPoolSize {
 		p.mu.Unlock()
 		return nil, fmt.Errorf("no available connections in pool (at cap %d)", maxPoolSize)
@@ -117,24 +139,24 @@ func (p *controlPool) checkout(ctx context.Context) (*controlConn, error) {
 
 	// Re-acquire lock to update pool state
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.pendingDials--
 
 	if err != nil {
-		p.mu.Unlock()
 		return nil, err
 	}
 
 	// Check if pool was closed while we were dialing
 	if p.closed {
-		p.mu.Unlock()
 		conn.close()
 		return nil, fmt.Errorf("pool closed during dial")
 	}
 
-	conn.busy = true
+	conn.mu.Lock()
+	conn.busy = busy
+	conn.mu.Unlock()
 	p.conns = append(p.conns, conn)
 	dbg("sprites: dialed new control conn", "sprite", p.spriteName, "pool", len(p.conns))
-	p.mu.Unlock()
 
 	return conn, nil
 }
@@ -258,7 +280,10 @@ func (p *controlPool) dial(ctx context.Context) (*controlConn, error) {
 	// Start read loop
 	go conn.readLoop()
 
-	dbg("sprites: created control conn", "sprite", p.spriteName, "pool_size", len(p.conns)+1)
+	p.mu.Lock()
+	poolSize := len(p.conns) + 1
+	p.mu.Unlock()
+	dbg("sprites: created control conn", "sprite", p.spriteName, "pool_size", poolSize)
 
 	return conn, nil
 }
