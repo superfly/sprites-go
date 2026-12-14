@@ -2313,7 +2313,7 @@ type UsageBucket struct {
 	NetworkEgressBytes float64 `json:"network_egress_bytes"`
 	// Request payload bytes sent through the storage gateway, excluding HTTP and checksum framing.
 	StorageIngressBytes float64 `json:"storage_ingress_bytes"`
-	// Response payload bytes returned by the storage gateway, including ranged reads.
+	// Response payload bytes returned by the storage gateway, including ranged reads. Managed storage egress is free.
 	StorageEgressBytes float64 `json:"storage_egress_bytes"`
 }
 
