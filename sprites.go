@@ -103,6 +103,8 @@ func (s *SpritesService) Stream(ctx context.Context, params SpriteStreamParams, 
 // Returns once the Sprite is running, or created with `start: false`. Pulling a new image can take minutes. Commands run as the image's default user: `sprite` in the base image, root in most others.
 //
 // An organization's plan sets how fast it can create Sprites and how many can run at once (by default 10 creates a minute and 10 running). Past either limit the create answers 429 with a `Retry-After` header: `rate_limited` for the create rate (`details.setting` is `sprite_creates_per_minute`, and `details.retry_ms` says when the window reopens), or `org_limit_exceeded` for running Sprites (`details.setting` is `max_active_sprites`). A Sprites 1 create answers `sprite_creation_rate_limited` or `concurrent_sprite_limit_exceeded` instead.
+//
+// A name already in use answers 409 with `code` `already_exists`; a name whose Sprite is still being deleted answers 409 `name_being_deleted` with `retryable` true.
 func (s *SpritesService) Create(ctx context.Context, params SpriteCreateParams, opts ...Option) (*SpriteResponse, error) {
 	resp, err := s.client.send(ctx, request{
 		method: "POST",
@@ -124,6 +126,8 @@ func (s *SpritesService) Create(ctx context.Context, params SpriteCreateParams, 
 }
 
 // Get a Sprite
+//
+// A Sprite the token cannot see answers 404 with `code` `not_found`.
 func (s *SpritesService) Get(ctx context.Context, name string, opts ...Option) (*SpriteResponse, error) {
 	resp, err := s.client.send(ctx, request{
 		method:   "GET",
@@ -473,9 +477,9 @@ type ExecService struct {
 
 // Run a command
 //
-// Streams `exec_status`, `stdout` and `stderr` events, then a final `exec` event with `exit_status`. Output should be text; write binary output to a file and read it with `base64`. Exec starts a stopped Sprite.
+// Streams `exec_status`, `stdout` and `stderr` events, then a final `exec` event with `exit_status`. Output is sent as text: each sequence of bytes that isn't valid UTF-8 is replaced with U+FFFD and the event is marked `lossy`. For the exact bytes, set `output_encoding` to `base64`: `data`, `stdout` and `stderr` are then base64 and each event says `"encoding": "base64"`. Decode each event's `data` on its own. Exec starts a stopped Sprite.
 //
-// The JSON body takes `argv` (up to 128 arguments) or `command` (one string run as `/bin/sh -lc COMMAND`), and optionally `cwd`, `env` (`{"KEY": "value"}`, up to 64), `user`, `timeout_ms`, `max_output_bytes` and `stream` (`false` sends only the final event).
+// The JSON body takes `argv` (up to 128 arguments) or `command` (one string run as `/bin/sh -lc COMMAND`), and optionally `dir`, `env` (`{"KEY": "value"}`, up to 64), `user`, `timeout_ms`, `max_output_bytes`, `output_encoding` and `stream` (`false` leaves out the `stdout` and `stderr` events).
 //
 // A command is killed after 30 seconds unless `timeout_ms` sets a longer limit, up to 600000 (10 minutes); a larger value is refused with `timeout_ms_too_large`. A killed command's stream ends with an `exec_timeout` error.
 func (s *ExecService) run(ctx context.Context, name string, params ExecRunParams, opts ...Option) (*Stream[SpriteExecEvent], error) {
