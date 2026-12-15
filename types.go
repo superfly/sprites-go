@@ -716,10 +716,14 @@ type ExecKillResponse struct {
 	Signal *string `json:"signal,omitempty"`
 }
 
-// Output as it arrives, as text.
+// Output as it arrives: text, or base64 if the request set `output_encoding`. Each event's `data` is encoded on its own.
 type ExecOutputEvent struct {
-	Data string              `json:"data"`
-	Type ExecOutputEventType `json:"type"`
+	Data string `json:"data"`
+	// `base64` when `data` is base64. Absent for text.
+	Encoding *string `json:"encoding,omitempty"`
+	// `data` had bytes that aren't valid UTF-8; each invalid sequence was replaced with U+FFFD. Absent otherwise.
+	Lossy *bool               `json:"lossy,omitempty"`
+	Type  ExecOutputEventType `json:"type"`
 }
 
 type ExecOutputEventType string
@@ -729,15 +733,26 @@ const (
 	ExecOutputEventTypeStderr ExecOutputEventType = "stderr"
 )
 
+type ExecRequestOutputEncoding string
+
+const (
+	ExecRequestOutputEncodingText   ExecRequestOutputEncoding = "text"
+	ExecRequestOutputEncodingBase64 ExecRequestOutputEncoding = "base64"
+)
+
 // The final event: the command's exit status and collected output. A command still running at `timeout_ms` is killed and the stream ends with an `exec_timeout` error instead.
 type ExecResultEvent struct {
-	Argv       []string `json:"argv,omitempty"`
-	ExitStatus *int64   `json:"exit_status,omitempty"`
-	Name       *string  `json:"name,omitempty"`
-	Ref        *string  `json:"ref,omitempty"`
-	Stderr     *string  `json:"stderr,omitempty"`
-	Stdout     *string  `json:"stdout,omitempty"`
-	// Output beyond `max_output_bytes` was dropped.
+	Argv []string `json:"argv,omitempty"`
+	// `base64` when `stdout` and `stderr` are base64. Absent for text.
+	Encoding   *string `json:"encoding,omitempty"`
+	ExitStatus *int64  `json:"exit_status,omitempty"`
+	// `stdout` or `stderr` had bytes that aren't valid UTF-8; each invalid sequence was replaced with U+FFFD. Absent otherwise.
+	Lossy  *bool   `json:"lossy,omitempty"`
+	Name   *string `json:"name,omitempty"`
+	Ref    *string `json:"ref,omitempty"`
+	Stderr *string `json:"stderr,omitempty"`
+	Stdout *string `json:"stdout,omitempty"`
+	// `stdout` or `stderr` here was cut at `max_output_bytes`. The `stdout` and `stderr` events carry all the output; if `stream` was `false`, the rest was dropped.
 	Truncated *bool `json:"truncated,omitempty"`
 }
 
@@ -751,14 +766,18 @@ type ExecRunParams struct {
 	Env Opt[map[string]string] `json:"env,omitzero"`
 	// Working directory.
 	Dir Opt[string] `json:"dir,omitzero"`
-	// Run as this user instead of the image's default user: a user name, a uid, or `user:group`. A user the image doesn't have fails the command. Also accepted in the JSON body.
+	// Run as this user instead of the image's default user: a user name, a uid, or `user:group`. A user the image doesn't have fails the command.
 	User Opt[string] `json:"user,omitzero"`
 	// Allocate a terminal.
 	Tty Opt[bool] `json:"tty,omitzero"`
-	// Kill the command after this many milliseconds. Default 30000 (30 seconds), at most 600000 (10 minutes). Also accepted in the JSON body.
+	// Kill the command after this many milliseconds. Default 30000 (30 seconds), at most 600000 (10 minutes).
 	TimeoutMs Opt[int64] `json:"timeout_ms,omitzero"`
-	// Keep at most this much output. Default 1048576.
+	// Keep at most this many bytes each of stdout and stderr in the final `exec` event. Default 1048576 (1 MiB), at most 10485760 (10 MiB). The `stdout` and `stderr` events carry all the output; with `stream` set to `false`, output past the limit is dropped.
 	MaxOutputBytes Opt[int64] `json:"max_output_bytes,omitzero"`
+	// How `stdout` and `stderr` are sent. `text`, the default, replaces bytes that aren't valid UTF-8 and marks the event `lossy`. `base64` sends the exact bytes.
+	OutputEncoding ExecRequestOutputEncoding `json:"output_encoding,omitempty"`
+	// `false` leaves out the `stdout` and `stderr` events. Default true.
+	Stream Opt[bool] `json:"stream,omitzero"`
 }
 
 // The command was accepted.

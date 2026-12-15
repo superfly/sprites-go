@@ -477,9 +477,9 @@ type ExecService struct {
 
 // Run a command
 //
-// Streams `exec_status`, `stdout` and `stderr` events, then a final `exec` event with `exit_status`. Output should be text; write binary output to a file and read it with `base64`. Exec starts a stopped Sprite.
+// Streams `exec_status`, `stdout` and `stderr` events, then a final `exec` event with `exit_status`. Output is sent as text: each sequence of bytes that isn't valid UTF-8 is replaced with U+FFFD and the event is marked `lossy`. For the exact bytes, set `output_encoding` to `base64`: `data`, `stdout` and `stderr` are then base64 and each event says `"encoding": "base64"`. Decode each event's `data` on its own. Exec starts a stopped Sprite.
 //
-// The JSON body takes `argv` (up to 128 arguments) or `command` (one string run as `/bin/sh -lc COMMAND`), and optionally `cwd`, `env` (`{"KEY": "value"}`, up to 64), `user`, `timeout_ms`, `max_output_bytes` and `stream` (`false` sends only the final event).
+// The JSON body takes `argv` (up to 128 arguments) or `command` (one string run as `/bin/sh -lc COMMAND`), and optionally `dir`, `env` (`{"KEY": "value"}`, up to 64), `user`, `timeout_ms`, `max_output_bytes`, `output_encoding` and `stream` (`false` leaves out the `stdout` and `stderr` events).
 //
 // A command is killed after 30 seconds unless `timeout_ms` sets a longer limit, up to 600000 (10 minutes); a larger value is refused with `timeout_ms_too_large`. A killed command's stream ends with an `exec_timeout` error.
 func (s *ExecService) run(ctx context.Context, name string, params ExecRunParams, opts ...Option) (*Stream[SpriteExecEvent], error) {
