@@ -541,6 +541,7 @@ func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		handle    func(s *session, attempt int)
+		requestID string
 		sessionID string
 		closeCode websocket.StatusCode
 		want      string
@@ -550,8 +551,18 @@ func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
 			handle: func(s *session, _ int) {
 				s.conn.Close(websocket.StatusInternalError, "not_found")
 			},
+			requestID: "req-1",
 			closeCode: websocket.StatusInternalError,
 			want:      "sprites: exec session closed: not_found (1011) [request req-1]",
+		},
+		{
+			name: "no session_info",
+			handle: func(s *session, _ int) {
+				s.text(`{"type": "hello"}`)
+			},
+			requestID: "req-1",
+			closeCode: -1,
+			want:      `sprites: expected session_info, got "{\"type\": \"hello\"}" [request req-1]`,
 		},
 		{
 			name: "closed during the session",
@@ -559,6 +570,7 @@ func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
 				s.info("s1", false)
 				s.conn.Close(websocket.StatusInternalError, "internal_error")
 			},
+			requestID: "req-1",
 			sessionID: "s1",
 			closeCode: websocket.StatusInternalError,
 			want:      "sprites: exec session closed: internal_error (1011) [request req-1, session s1]",
@@ -569,6 +581,7 @@ func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
 				s.info("s1", false)
 				s.text(`{"type": "error", "error": "boom"}`)
 			},
+			requestID: "req-1",
 			sessionID: "s1",
 			closeCode: -1,
 			want:      "sprites: boom [request req-1, session s1]",
@@ -583,10 +596,26 @@ func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
 				s.info("s1", false)
 				s.conn.Close(websocket.StatusServiceRestart, "server_restarting")
 			},
+			requestID: "req-1",
 			sessionID: "s1",
 			closeCode: websocket.StatusServiceRestart,
 			want: "sprites: exec session closed: server_restarting (1012) [request req-1, session s1]; " +
 				"reattach failed: sprites: exec session closed: not_found (1011) [request req-2, session s1]",
+		},
+		{
+			name: "closed after a reattach",
+			handle: func(s *session, attempt int) {
+				s.info("s1", false)
+				if attempt > 1 {
+					s.conn.Close(websocket.StatusInternalError, "internal_error")
+					return
+				}
+				s.conn.Close(websocket.StatusServiceRestart, "server_restarting")
+			},
+			requestID: "req-2",
+			sessionID: "s1",
+			closeCode: websocket.StatusInternalError,
+			want:      "sprites: exec session closed: internal_error (1011) [request req-2, session s1]",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -601,7 +630,7 @@ func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
 			if !errors.As(err, &execErr) {
 				t.Fatalf("err = %#v, want an *ExecError", err)
 			}
-			if execErr.RequestID != "req-1" || execErr.SessionID != tc.sessionID {
+			if execErr.RequestID != tc.requestID || execErr.SessionID != tc.sessionID {
 				t.Fatalf("request = %q, session = %q", execErr.RequestID, execErr.SessionID)
 			}
 			if got := websocket.CloseStatus(err); got != tc.closeCode {
