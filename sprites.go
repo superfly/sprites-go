@@ -103,6 +103,8 @@ func (s *SpritesService) Stream(ctx context.Context, params SpriteStreamParams, 
 // Returns once the Sprite is running, or created with `start: false`. Pulling a new image can take minutes. Commands run as the image's default user: `sprite` in the base image, root in most others.
 //
 // An organization's plan sets how fast it can create Sprites and how many can run at once (by default 10 creates a minute and 10 running). Past either limit the create answers 429 with a `Retry-After` header: `rate_limited` for the create rate (`details.setting` is `sprite_creates_per_minute`, and `details.retry_ms` says when the window reopens), or `org_limit_exceeded` for running Sprites (`details.setting` is `max_active_sprites`). A Sprites 1 create answers `sprite_creation_rate_limited` or `concurrent_sprite_limit_exceeded` instead.
+//
+// A name already in use answers 409 with `code` `already_exists`; a name whose Sprite is still being deleted answers 409 `name_being_deleted` with `retryable` true.
 func (s *SpritesService) Create(ctx context.Context, params SpriteCreateParams, opts ...Option) (*SpriteResponse, error) {
 	resp, err := s.client.send(ctx, request{
 		method: "POST",
@@ -124,6 +126,8 @@ func (s *SpritesService) Create(ctx context.Context, params SpriteCreateParams, 
 }
 
 // Get a Sprite
+//
+// A Sprite the token cannot see answers 404 with `code` `not_found`.
 func (s *SpritesService) Get(ctx context.Context, name string, opts ...Option) (*SpriteResponse, error) {
 	resp, err := s.client.send(ctx, request{
 		method:   "GET",
