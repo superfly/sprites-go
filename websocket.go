@@ -19,9 +19,9 @@ const (
 	wsWriteWait    = 10 * time.Second
 )
 
-// dialWebSocket opens a WebSocket to path on the API. A refused upgrade returns
-// an *Error.
-func (c *Client) dialWebSocket(ctx context.Context, path string, query url.Values, opts []Option) (*websocket.Conn, error) {
+// dialWebSocket opens a WebSocket to path on the API, and returns it with the
+// upgrade's request ID. A refused upgrade returns an *Error.
+func (c *Client) dialWebSocket(ctx context.Context, path string, query url.Values, opts []Option) (*websocket.Conn, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, wsDialTimeout)
 	defer cancel()
 	cfg := c.config.with(opts)
@@ -38,11 +38,11 @@ func (c *Client) dialWebSocket(ctx context.Context, path string, query url.Value
 	if err != nil {
 		if resp != nil && resp.StatusCode != http.StatusSwitchingProtocols {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
-			return nil, newError(resp, redact(body, header, cfg), nil)
+			return nil, "", newError(resp, redact(body, header, cfg), nil)
 		}
-		return nil, err
+		return nil, "", err
 	}
-	return conn, nil
+	return conn, resp.Header.Get("X-Request-Id"), nil
 }
 
 // keepAlive pings conn until done is closed. If a pong is late, it sets lost

@@ -53,6 +53,36 @@ func (e *ExitError) Error() string { return "exit status " + strconv.Itoa(e.Code
 // ExitCode returns the exit status.
 func (e *ExitError) ExitCode() int { return e.Code }
 
+// ExecError is a session that failed after its WebSocket opened, with the IDs
+// that find it in the server's logs.
+type ExecError struct {
+	Err error
+
+	// RequestID is the ID of the request that opened the WebSocket.
+	RequestID string
+
+	// SessionID is empty if the session failed before the Sprite reported it.
+	SessionID string
+}
+
+// Error returns the cause, followed by the IDs that are known.
+func (e *ExecError) Error() string {
+	var ids []string
+	if e.RequestID != "" {
+		ids = append(ids, "request "+e.RequestID)
+	}
+	if e.SessionID != "" {
+		ids = append(ids, "session "+e.SessionID)
+	}
+	if len(ids) == 0 {
+		return e.Err.Error()
+	}
+	return e.Err.Error() + " [" + strings.Join(ids, ", ") + "]"
+}
+
+// Unwrap returns the cause.
+func (e *ExecError) Unwrap() error { return e.Err }
+
 // Command returns a Cmd that runs name with arg on sprite.
 func (s *ExecService) Command(sprite, name string, arg ...string) *Cmd {
 	cmd := &Cmd{Path: name, Args: append([]string{name}, arg...), exec: s, sprite: sprite}
@@ -110,6 +140,7 @@ type Cmd struct {
 	exec      *ExecService
 	sprite    string
 	sessionID string
+	requestID string
 
 	mu       sync.Mutex
 	conn     *websocket.Conn
@@ -329,7 +360,8 @@ func (c *Cmd) Start(ctx context.Context) error {
 }
 
 // Wait waits for a started command to exit. A nonzero exit returns an
-// *ExitError. A canceled command returns the context's error.
+// *ExitError. A canceled command returns the context's error. A session that
+// fails returns an *ExecError.
 func (c *Cmd) Wait() error {
 	if c.done == nil {
 		return errors.New("sprites: Wait needs Start")
@@ -456,22 +488,25 @@ func (c *Cmd) dial(ctx context.Context) error {
 	dialCtx, cancel := context.WithCancel(c.ctx)
 	defer cancel()
 
-	conn, err := c.exec.client.dialWebSocket(
+	conn, requestID, err := c.exec.client.dialWebSocket(
 		dialCtx, "/sprites/"+url.PathEscape(c.sprite)+"/exec", query, nil,
 	)
 	if err != nil {
 		return err
 	}
 	conn.SetReadLimit(execReadLimit)
+	fail := func(err error) error {
+		return &ExecError{Err: err, RequestID: requestID, SessionID: sessionID}
+	}
 
 	timer := time.AfterFunc(wsDialTimeout, func() { conn.CloseNow() })
 	typ, data, err := conn.Read(ctx)
 	if !timer.Stop() {
-		return errors.New("sprites: timed out waiting for session_info")
+		return fail(errors.New("sprites: timed out waiting for session_info"))
 	}
 	if err != nil {
 		conn.CloseNow()
-		return closeError(err)
+		return fail(closeError(err))
 	}
 	var info struct {
 		Type      string `json:"type"`
@@ -482,7 +517,7 @@ func (c *Cmd) dial(ctx context.Context) error {
 		json.Unmarshal(data, &info) != nil ||
 		info.Type != "session_info" {
 		conn.CloseNow()
-		return fmt.Errorf("sprites: expected session_info, got %q", data)
+		return fail(fmt.Errorf("sprites: expected session_info, got %q", data))
 	}
 
 	alive := make(chan struct{})
@@ -497,6 +532,7 @@ func (c *Cmd) dial(ctx context.Context) error {
 		close(c.redialed)
 	}
 	c.conn, c.alive, c.redialed, c.sessionID = conn, alive, make(chan struct{}), info.SessionID
+	c.requestID = requestID
 	c.mu.Unlock()
 
 	return nil
@@ -544,6 +580,7 @@ func (c *Cmd) read(ctx context.Context) {
 	for {
 		c.mu.Lock()
 		conn, alive := c.conn, c.alive
+		requestID, sessionID := c.requestID, c.sessionID
 		c.mu.Unlock()
 
 		typ, data, err := conn.Read(ctx)
@@ -555,6 +592,7 @@ func (c *Cmd) read(ctx context.Context) {
 			if lost {
 				dropErr = errors.New("sprites: exec connection lost")
 			}
+			dropErr = &ExecError{Err: dropErr, RequestID: requestID, SessionID: sessionID}
 			if ctx.Err() == nil && retryableDial(ctx, err) {
 				reattachErr := c.reattach(ctx)
 				if reattachErr == nil {
@@ -570,7 +608,7 @@ func (c *Cmd) read(ctx context.Context) {
 		if err != nil {
 			close(alive)
 			conn.CloseNow()
-			c.err = err
+			c.err = &ExecError{Err: err, RequestID: requestID, SessionID: sessionID}
 			return
 		}
 		if exited {
