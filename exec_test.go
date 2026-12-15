@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -76,7 +77,7 @@ func (s *session) stdin() string {
 }
 
 // execServer serves exec WebSockets, calling handle once per connection. A
-// sprite other than "box" gets a 404.
+// sprite other than "box" gets a 404. The nth request has request ID "req-n".
 func execServer(t *testing.T, handle func(*session)) (*sprites.Client, *[]*http.Request) {
 	t.Helper()
 
@@ -85,6 +86,7 @@ func execServer(t *testing.T, handle func(*session)) (*sprites.Client, *[]*http.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		requests = append(requests, r)
+		w.Header().Set("X-Request-Id", "req-"+strconv.Itoa(len(requests)))
 		mu.Unlock()
 
 		if r.URL.Path != "/sprites/box/exec" {
@@ -530,6 +532,83 @@ func TestSessionFailures(t *testing.T) {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("err = %v, want %q", err, want)
 				}
+			}
+		})
+	}
+}
+
+func TestExecErrorNamesTheRequestAndSession(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		handle    func(s *session, attempt int)
+		sessionID string
+		closeCode websocket.StatusCode
+		want      string
+	}{
+		{
+			name: "closed before session_info",
+			handle: func(s *session, _ int) {
+				s.conn.Close(websocket.StatusInternalError, "not_found")
+			},
+			closeCode: websocket.StatusInternalError,
+			want:      "sprites: exec session closed: not_found (1011) [request req-1]",
+		},
+		{
+			name: "closed during the session",
+			handle: func(s *session, _ int) {
+				s.info("s1", false)
+				s.conn.Close(websocket.StatusInternalError, "internal_error")
+			},
+			sessionID: "s1",
+			closeCode: websocket.StatusInternalError,
+			want:      "sprites: exec session closed: internal_error (1011) [request req-1, session s1]",
+		},
+		{
+			name: "error message",
+			handle: func(s *session, _ int) {
+				s.info("s1", false)
+				s.text(`{"type": "error", "error": "boom"}`)
+			},
+			sessionID: "s1",
+			closeCode: -1,
+			want:      "sprites: boom [request req-1, session s1]",
+		},
+		{
+			name: "failed reattach",
+			handle: func(s *session, attempt int) {
+				if attempt > 1 {
+					s.conn.Close(websocket.StatusInternalError, "not_found")
+					return
+				}
+				s.info("s1", false)
+				s.conn.Close(websocket.StatusServiceRestart, "server_restarting")
+			},
+			sessionID: "s1",
+			closeCode: websocket.StatusServiceRestart,
+			want: "sprites: exec session closed: server_restarting (1012) [request req-1, session s1]; " +
+				"reattach failed: sprites: exec session closed: not_found (1011) [request req-2, session s1]",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempt := 0
+			client, _ := execServer(t, func(s *session) {
+				attempt++
+				tc.handle(s, attempt)
+			})
+
+			err := client.Sprites.Exec.Command("box", "true").RunStreaming(context.Background())
+			var execErr *sprites.ExecError
+			if !errors.As(err, &execErr) {
+				t.Fatalf("err = %#v, want an *ExecError", err)
+			}
+			if execErr.RequestID != "req-1" || execErr.SessionID != tc.sessionID {
+				t.Fatalf("request = %q, session = %q", execErr.RequestID, execErr.SessionID)
+			}
+			if got := websocket.CloseStatus(err); got != tc.closeCode {
+				t.Fatalf("close status = %d, want %d", got, tc.closeCode)
+			}
+			if err.Error() != tc.want {
+				t.Fatalf("err = %q\nwant  %q", err, tc.want)
 			}
 		})
 	}
