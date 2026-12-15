@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"strconv"
 	"strings"
@@ -36,6 +37,8 @@ type ExecAPI interface {
 	ExecSessionAPI
 	Command(sprite, name string, arg ...string) *Cmd
 	Attach(sprite, sessionID string) *Cmd
+	Dial(ctx context.Context, sprite, addr string) (net.Conn, error)
+	Forward(ctx context.Context, sprite string, l net.Listener, addr string, onError func(error)) error
 }
 
 var _ ExecAPI = (*ExecService)(nil)
@@ -141,6 +144,9 @@ type Cmd struct {
 	sprite    string
 	sessionID string
 	requestID string
+
+	// noReattach ends the session if the connection drops.
+	noReattach bool
 
 	mu       sync.Mutex
 	conn     *websocket.Conn
@@ -593,7 +599,7 @@ func (c *Cmd) read(ctx context.Context) {
 				dropErr = errors.New("sprites: exec connection lost")
 			}
 			dropErr = &ExecError{Err: dropErr, RequestID: requestID, SessionID: sessionID}
-			if ctx.Err() == nil && retryableDial(ctx, err) {
+			if !c.noReattach && ctx.Err() == nil && retryableDial(ctx, err) {
 				reattachErr := c.reattach(ctx)
 				if reattachErr == nil {
 					continue

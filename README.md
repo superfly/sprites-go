@@ -50,6 +50,22 @@ func main() {
 }
 ```
 
+## Connecting to ports
+
+`Exec.Dial` connects to a TCP port from inside a Sprite and returns a `net.Conn`. `Exec.Forward` does the same for every connection a local listener accepts:
+
+```go
+l, err := net.Listen("tcp", "127.0.0.1:5432")
+if err != nil {
+	log.Fatal(err)
+}
+err = client.Sprites.Exec.Forward(ctx, sprite.Name, l, ":5432", func(err error) {
+	log.Print(err) // one connection failed; the others go on
+})
+```
+
+Each connection holds one of the Sprite's exec sessions, of which it runs 32 at once by default, and the Sprite's image needs `bash` and `dd`. There is no TCP half-close: when either side closes, the whole connection does.
+
 ## License
 
 Copyright 2026 Fly.io, Inc. Licensed under the Apache License, Version 2.0. See the [LICENSE](./LICENSE) file. Version 1 of the SDK remains under the MIT License.
