@@ -3,6 +3,7 @@ package sprites
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -189,7 +190,8 @@ func (c *Cmd) Run(ctx context.Context, timeout time.Duration) error {
 	c.started = true
 	defer c.closeStreams()
 
-	params := ExecRunParams{Argv: Some(c.Args)}
+	// text output would have bytes that are not valid UTF-8 replaced
+	params := ExecRunParams{Argv: Some(c.Args), OutputEncoding: ExecRequestOutputEncodingBase64}
 	if len(c.Env) > 0 {
 		env := make(map[string]string, len(c.Env))
 		for _, kv := range c.Env {
@@ -227,7 +229,11 @@ func (c *Cmd) Run(ctx context.Context, timeout time.Duration) error {
 			if e.Type == ExecOutputEventTypeStderr {
 				w = stderr
 			}
-			if _, err := io.WriteString(w, e.Data); err != nil {
+			data, err := outputBytes(e)
+			if err != nil {
+				return err
+			}
+			if _, err := w.Write(data); err != nil {
 				return err
 			}
 		case *ExecResultEvent:
@@ -241,6 +247,22 @@ func (c *Cmd) Run(ctx context.Context, timeout time.Duration) error {
 		}
 	}
 	return errors.New("sprites: exec ended without an exit status")
+}
+
+// outputBytes returns the bytes the command wrote. A server that does not know
+// OutputEncoding sends text, with no encoding.
+func outputBytes(e *ExecOutputEvent) ([]byte, error) {
+	if e.Encoding == nil {
+		return []byte(e.Data), nil
+	}
+	if *e.Encoding != string(ExecRequestOutputEncodingBase64) {
+		return nil, fmt.Errorf("sprites: unknown exec output encoding %q", *e.Encoding)
+	}
+	data, err := base64.StdEncoding.DecodeString(e.Data)
+	if err != nil {
+		return nil, fmt.Errorf("sprites: exec output: %w", err)
+	}
+	return data, nil
 }
 
 // RunStreaming calls Start, then Wait.

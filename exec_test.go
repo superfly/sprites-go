@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -707,9 +708,40 @@ func TestRunPostsTheCommand(t *testing.T) {
 	var sent map[string]any
 	json.Unmarshal([]byte(*body), &sent)
 	got, _ := json.Marshal(sent)
-	want := `{"argv":["ls","-la"],"dir":"/app","env":{"A":"1=2"},"timeout_ms":90000}`
+	want := `{"argv":["ls","-la"],"dir":"/app","env":{"A":"1=2"},"output_encoding":"base64","timeout_ms":90000}`
 	if string(got) != want {
 		t.Fatalf("body = %s", got)
+	}
+}
+
+func TestRunKeepsTheExactBytes(t *testing.T) {
+	// the euro sign is split between the first two events
+	client, _ := postServer(t,
+		`{"type": "stdout", "data": "`+base64.StdEncoding.EncodeToString([]byte("caf\xe9 \xe2"))+`", "encoding": "base64"}`,
+		`{"type": "stdout", "data": "`+base64.StdEncoding.EncodeToString([]byte("\x82\xac\x00\xff"))+`", "encoding": "base64"}`,
+		`{"type": "stderr", "data": "`+base64.StdEncoding.EncodeToString([]byte("bad \xfe"))+`", "encoding": "base64"}`,
+		`{"type": "exec", "exit_status": 2}`,
+	)
+
+	out, err := client.Sprites.Exec.Command("box", "cat").Output(context.Background(), 0)
+	var exitErr *sprites.ExitError
+	if !errors.As(err, &exitErr) || string(exitErr.Stderr) != "bad \xfe" {
+		t.Fatalf("err = %#v", err)
+	}
+	if want := "caf\xe9 \u20ac\x00\xff"; string(out) != want {
+		t.Fatalf("out = %q, want %q", out, want)
+	}
+}
+
+func TestRunRefusesOutputItCannotDecode(t *testing.T) {
+	for _, event := range []string{
+		`{"type": "stdout", "data": "not base64!", "encoding": "base64"}`,
+		`{"type": "stdout", "data": "6869", "encoding": "hex"}`,
+	} {
+		client, _ := postServer(t, event, `{"type": "exec", "exit_status": 0}`)
+		if out, err := client.Sprites.Exec.Command("box", "cat").Output(context.Background(), 0); err == nil {
+			t.Errorf("%s: out = %q with no error", event, out)
+		}
 	}
 }
 
