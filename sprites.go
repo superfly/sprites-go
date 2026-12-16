@@ -166,6 +166,7 @@ func (s *SpritesService) Update(ctx context.Context, name string, params SpriteU
 //
 // Destroys the Sprite and its filesystem.
 func (s *SpritesService) Delete(ctx context.Context, name string, opts ...Option) error {
+	opts = append([]Option{WithHeader("Sprites-Delete-Policy", "require-existing")}, opts...)
 	resp, err := s.client.send(ctx, request{
 		method:   "DELETE",
 		path:     "/sprites/" + url.PathEscape(name),

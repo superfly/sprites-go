@@ -87,6 +87,11 @@ func (c *Client) send(ctx context.Context, r request, opts []Option) (*http.Resp
 		func() (*http.Response, error) {
 			if !first {
 				next := req.Clone(ctx)
+				// A lost response can mean a previous attempt already deleted the
+				// Sprite. Do not attribute that absence to the initial request.
+				if r.method == http.MethodDelete {
+					next.Header.Del("Sprites-Delete-Policy")
+				}
 				if req.GetBody != nil {
 					body, err := req.GetBody()
 					if err != nil {
