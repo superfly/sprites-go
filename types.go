@@ -133,7 +133,7 @@ type Automation struct {
 
 // One action per automation
 type AutomationAction struct {
-	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite if the run found it suspended or its config sets auto_idle to suspend, and warm-stops it otherwise.
+	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite. If its config sets auto_idle to warm or false, it warm-stops instead, unless the run found it suspended.
 	After AutomationActionAfter `json:"after,omitempty"`
 	// Required for exec. Run a script for shell syntax or multiple steps.
 	Argv []string `json:"argv,omitempty"`
@@ -167,7 +167,7 @@ const (
 
 // One action per automation
 type AutomationActionParams struct {
-	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite if the run found it suspended or its config sets auto_idle to suspend, and warm-stops it otherwise.
+	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite. If its config sets auto_idle to warm or false, it warm-stops instead, unless the run found it suspended.
 	After AutomationActionAfter `json:"after,omitempty"`
 	// Required for exec. Run a script for shell syntax or multiple steps.
 	Argv Opt[[]string] `json:"argv,omitzero"`
@@ -1633,11 +1633,11 @@ const (
 
 // Image, resources, idle policy, and init.
 type SpriteConfig struct {
-	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `warm` (the default) warm-stops it; `suspend` suspends it, so the next request finds its processes as they were; `false` keeps it running until you stop it. Takes effect at the next cold start.
+	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `suspend` (the default) suspends it, so the next request finds its processes as they were; `warm` warm-stops it; `false` keeps it running until you stop it. One that cannot suspend, with an ephemeral disk, more than 16 GiB of memory, or in some cases a network policy, warm-stops instead. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	AutoIdle AutoIdle `json:"auto_idle,omitzero"`
 	// True gives the Sprite an ephemeral disk: every cold start rebuilds it from the image, and its writes stay on the host running it. The Sprite keeps its identity when its disk starts over. A warm stop keeps the disk. A cold stop, idle eviction to cold, a host release, or a platform re-home rebuilds it. `max_disk_gb` is its size: 20 GiB by default, at most 100 GiB. Such a Sprite has no checkpoints and cannot be restored or forked. Those requests fail with 409 `ephemeral_disk`. Default false. Fixed at creation.
 	EphemeralDisk *bool `json:"ephemeral_disk,omitempty"`
-	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. Takes effect at the next cold start.
+	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	IdleTimeoutMs *int64 `json:"idle_timeout_ms,omitempty"`
 	// Create only, never stored or returned: base64 of `USER:PASSWORD` or `USER:TOKEN` for a private image's registry (the `auth` value in ~/.docker/config.json). Makes `image_visibility` `private`, keeping the image to your organization.
 	ImageAuth *string `json:"image_auth,omitempty"`
@@ -1651,7 +1651,7 @@ type SpriteConfig struct {
 	MaxCPUs *int64 `json:"max_cpus,omitempty"`
 	// Root filesystem in GiB, up to 1024 and no smaller than the image. Default 100. An ephemeral disk defaults to 20 and may be at most 100. Fixed at creation.
 	MaxDiskGb *float64 `json:"max_disk_gb,omitempty"`
-	// Memory in GiB. Fractional values up to 32 are supported. Default 4.
+	// Memory in GiB. Fractional values up to 32 are supported. Default 8.
 	MaxRAMGb *float64 `json:"max_ram_gb,omitempty"`
 	// For example `linux/amd64`.
 	Platform *string `json:"platform,omitempty"`
@@ -1688,11 +1688,11 @@ func (r SpriteConfig) ToParams() SpriteConfigParams {
 
 // Image, resources, idle policy, and init.
 type SpriteConfigParams struct {
-	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `warm` (the default) warm-stops it; `suspend` suspends it, so the next request finds its processes as they were; `false` keeps it running until you stop it. Takes effect at the next cold start.
+	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `suspend` (the default) suspends it, so the next request finds its processes as they were; `warm` warm-stops it; `false` keeps it running until you stop it. One that cannot suspend, with an ephemeral disk, more than 16 GiB of memory, or in some cases a network policy, warm-stops instead. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	AutoIdle AutoIdle `json:"auto_idle,omitzero"`
 	// True gives the Sprite an ephemeral disk: every cold start rebuilds it from the image, and its writes stay on the host running it. The Sprite keeps its identity when its disk starts over. A warm stop keeps the disk. A cold stop, idle eviction to cold, a host release, or a platform re-home rebuilds it. `max_disk_gb` is its size: 20 GiB by default, at most 100 GiB. Such a Sprite has no checkpoints and cannot be restored or forked. Those requests fail with 409 `ephemeral_disk`. Default false. Fixed at creation.
 	EphemeralDisk Opt[bool] `json:"ephemeral_disk,omitzero"`
-	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. Takes effect at the next cold start.
+	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	IdleTimeoutMs Opt[int64] `json:"idle_timeout_ms,omitzero"`
 	// Create only, never stored or returned: base64 of `USER:PASSWORD` or `USER:TOKEN` for a private image's registry (the `auth` value in ~/.docker/config.json). Makes `image_visibility` `private`, keeping the image to your organization.
 	ImageAuth Opt[string] `json:"image_auth,omitzero"`
@@ -1704,7 +1704,7 @@ type SpriteConfigParams struct {
 	MaxCPUs Opt[int64] `json:"max_cpus,omitzero"`
 	// Root filesystem in GiB, up to 1024 and no smaller than the image. Default 100. An ephemeral disk defaults to 20 and may be at most 100. Fixed at creation.
 	MaxDiskGb Opt[float64] `json:"max_disk_gb,omitzero"`
-	// Memory in GiB. Fractional values up to 32 are supported. Default 4.
+	// Memory in GiB. Fractional values up to 32 are supported. Default 8.
 	MaxRAMGb Opt[float64] `json:"max_ram_gb,omitzero"`
 }
 
