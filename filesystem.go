@@ -62,30 +62,41 @@ type spriteFS struct {
 	workingDir string
 }
 
-// fsError represents a filesystem error from the server
-type fsError struct {
-	Error string `json:"error"`
-	Code  string `json:"code,omitempty"`
-	Path  string `json:"path,omitempty"`
-}
-
 func filesystemStatusError(resp *http.Response, op, name string) error {
-	message := fmt.Sprintf("HTTP %d", resp.StatusCode)
-
-	var fsErr fsError
-	if json.NewDecoder(resp.Body).Decode(&fsErr) == nil && fsErr.Error != "" {
-		message = fsErr.Error
+	apiErr := &APIError{
+		Message:    fmt.Sprintf("HTTP %d", resp.StatusCode),
+		StatusCode: resp.StatusCode,
+		RequestID:  resp.Header.Get("Fly-Request-Id"),
+	}
+	var body struct {
+		Error json.RawMessage `json:"error"`
+	}
+	if json.NewDecoder(resp.Body).Decode(&body) == nil {
+		var legacy string
+		var detail struct {
+			Code    string          `json:"code"`
+			Message string          `json:"message"`
+			Details json.RawMessage `json:"details"`
+		}
+		switch {
+		case json.Unmarshal(body.Error, &legacy) == nil && legacy != "":
+			apiErr.Message = legacy
+		case json.Unmarshal(body.Error, &detail) == nil:
+			apiErr.ErrorCode = detail.Code
+			if detail.Message != "" {
+				apiErr.Message = detail.Message
+			}
+			// A malformed limit must not hide the error code or message.
+			var limits struct {
+				MaxBytes int64 `json:"max_bytes"`
+			}
+			if json.Unmarshal(detail.Details, &limits) == nil && limits.MaxBytes > 0 {
+				apiErr.MaxBytes = limits.MaxBytes
+			}
+		}
 	}
 
-	return &fs.PathError{
-		Op:   op,
-		Path: name,
-		Err: &APIError{
-			Message:    message,
-			StatusCode: resp.StatusCode,
-			RequestID:  resp.Header.Get("Fly-Request-Id"),
-		},
-	}
+	return &fs.PathError{Op: op, Path: name, Err: apiErr}
 }
 
 // fsEntry represents a file/directory entry from the server
