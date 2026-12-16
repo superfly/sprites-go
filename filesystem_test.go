@@ -30,7 +30,7 @@ func fakeListServer(t *testing.T, tree map[string]fsEntry) *httptest.Server {
 		self, ok := tree[p]
 		if p != "/" && !ok {
 			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(fsError{Error: "no such file or directory", Path: p})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no such file or directory", "path": p})
 			return
 		}
 
@@ -146,7 +146,19 @@ func TestFilesystemErrorsPreserveHTTPStatus(t *testing.T) {
 		statusCode int
 		body       string
 		message    string
+		code       string
+		maxBytes   int64
 	}{
+		{
+			name: "structured error", statusCode: http.StatusRequestEntityTooLarge,
+			body:    `{"error":{"code":"file_too_large","message":"Too large","details":{"max_bytes":4294967297}}}`,
+			message: "Too large", code: "file_too_large", maxBytes: 4294967297,
+		},
+		{
+			name: "invalid limit", statusCode: http.StatusRequestEntityTooLarge,
+			body:    `{"error":{"code":"file_too_large","message":"Too large","details":{"max_bytes":"12"}}}`,
+			message: "Too large", code: "file_too_large",
+		},
 		{name: "JSON error", statusCode: http.StatusBadGateway, body: `{"error":"service unavailable"}`, message: "service unavailable"},
 		{name: "empty error", statusCode: http.StatusServiceUnavailable, message: "HTTP 503"},
 		{name: "malformed error", statusCode: http.StatusInternalServerError, body: "not JSON", message: "HTTP 500"},
@@ -183,6 +195,9 @@ func TestFilesystemErrorsPreserveHTTPStatus(t *testing.T) {
 					var apiErr *APIError
 					if !errors.As(err, &apiErr) {
 						t.Fatalf("filesystem error = %T, want wrapped *APIError", err)
+					}
+					if apiErr.ErrorCode != response.code || apiErr.MaxBytes != response.maxBytes {
+						t.Errorf("got code %q, limit %d, want %q, %d", apiErr.ErrorCode, apiErr.MaxBytes, response.code, response.maxBytes)
 					}
 					if apiErr.StatusCode != response.statusCode {
 						t.Errorf("APIError.StatusCode = %d, want %d", apiErr.StatusCode, response.statusCode)

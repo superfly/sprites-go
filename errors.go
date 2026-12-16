@@ -9,8 +9,9 @@ import (
 	"strings"
 )
 
-// Error codes returned by the API for rate limiting
+// Error codes returned by the API.
 const (
+	ErrCodeFileTooLarge            = "file_too_large"
 	ErrCodeCreationRateLimited     = "sprite_creation_rate_limited"
 	ErrCodeConcurrentLimitExceeded = "concurrent_sprite_limit_exceeded"
 )
@@ -29,6 +30,9 @@ type APIError struct {
 	// failures as a list rather than as a single message — a create
 	// rejected for several reasons at once returns one entry per reason.
 	Errors []string `json:"errors"`
+
+	// MaxBytes is the filesystem write limit in bytes, or zero if unknown.
+	MaxBytes int64 `json:"-"`
 
 	// Limit is the rate limit value (e.g., 10 sprites per minute)
 	Limit int `json:"limit,omitempty"`
