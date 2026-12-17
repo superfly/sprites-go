@@ -173,7 +173,8 @@ func parseAPIError(resp *http.Response, body []byte) *APIError {
 		if len(payload.Error) > 0 {
 			apiErr.parseError(payload.Error, body)
 		}
-		if err != nil && apiErr.Message == "" {
+		// Preserve legacy diagnostics when errors is a field map instead of a list.
+		if err != nil {
 			apiErr.Message = string(body)
 		}
 	}
@@ -204,11 +205,16 @@ func (e *APIError) parseError(raw json.RawMessage, body []byte) {
 		Retryable bool            `json:"retryable"`
 		Details   json.RawMessage `json:"details"`
 	}
-	if json.Unmarshal(raw, &nested) != nil || (nested.Code == "" && nested.Message == "") {
+	_ = json.Unmarshal(raw, &nested)
+	if nested.Code == "" && nested.Message == "" && e.ErrorCode == "" && e.Message == "" {
 		e.Message = string(body)
-		return
 	}
-	e.ErrorCode, e.Message = nested.Code, nested.Message
+	if nested.Code != "" {
+		e.ErrorCode = nested.Code
+	}
+	if nested.Message != "" {
+		e.Message = nested.Message
+	}
 	e.Retryable = e.Retryable || nested.Retryable
 	var d struct {
 		Reason  string `json:"reason"`
@@ -218,6 +224,7 @@ func (e *APIError) parseError(raw json.RawMessage, body []byte) {
 	}
 	if len(nested.Details) > 0 {
 		// Keep fields decoded independently of optional, nonnumeric limits.
+		d.Limit, d.Count = e.Limit, e.CurrentCount
 		_ = json.Unmarshal(nested.Details, &d)
 		e.Reason, e.Setting = d.Reason, d.Setting
 		e.Limit, e.CurrentCount = d.Limit, d.Count
