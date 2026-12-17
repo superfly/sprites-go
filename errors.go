@@ -173,7 +173,7 @@ func parseAPIError(resp *http.Response, body []byte) *APIError {
 		if len(payload.Error) > 0 {
 			apiErr.parseError(payload.Error, body)
 		}
-		if err != nil && apiErr.Message == "" && apiErr.ErrorCode == "" {
+		if err != nil && apiErr.Message == "" {
 			apiErr.Message = string(body)
 		}
 	}
