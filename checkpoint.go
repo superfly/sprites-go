@@ -68,6 +68,7 @@ func (c *Client) CreateCheckpointWithComment(ctx context.Context, spriteName str
 			err := fmt.Errorf("API returned status %d: %w", resp.StatusCode, apiErr)
 			return nil, withRequestID(err, apiErr.RequestID)
 		}
+
 		return nil, StatusError(resp, body)
 	}
 
