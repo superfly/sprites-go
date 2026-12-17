@@ -81,3 +81,30 @@ func TestAPIErrorFallsBackWithoutAnyMessage(t *testing.T) {
 		t.Errorf("Error() = %q, want %q", got, want)
 	}
 }
+
+// Ensure Sprite name conflicts preserve the API code separately from retry advice.
+func TestCreateNameConflict(t *testing.T) {
+	for _, tc := range []struct {
+		body, code, message string
+		retry               bool
+	}{
+		{`{"code":"name_being_deleted","error":"Retry after deletion.","retryable":true}`, "name_being_deleted", "Retry after deletion.", true},
+		{`{"code":"already_exists","error":"Choose another name."}`, "already_exists", "Choose another name.", false},
+		{`{"code":"already_exists","message":"Existing sprite","error":"short"}`, "already_exists", "Existing sprite", false},
+		{`{"error":"sprite_creation_rate_limited","message":"Wait."}`, "sprite_creation_rate_limited", "Wait.", false},
+	} {
+		e := errorFromBody(t, 409, tc.body)
+		if e.ErrorCode != tc.code || e.Message != tc.message || e.Error() != tc.message || e.Retryable != tc.retry {
+			t.Errorf("%s: %+v", tc.body, *e)
+		}
+	}
+}
+
+// Ensure structured conflicts keep the actionable reason and request ID without exposing the body.
+func TestStructuredConflict(t *testing.T) {
+	resp := &http.Response{StatusCode: 409, Header: http.Header{"Fly-Request-Id": {"trace"}}}
+	e := ParseAPIError(resp, []byte(`{"error":{"code":"idempotency_conflict","message":"Inspect the destination.","details":{"reason":"destination_indexed","other":"hidden"}}}`))
+	if e.ErrorCode != "idempotency_conflict" || e.Reason != "destination_indexed" || e.RequestID != "trace" || e.Error() != "Inspect the destination." {
+		t.Fatalf("%+v", *e)
+	}
+}

@@ -26,6 +26,13 @@ type APIError struct {
 	// Message is the human-readable error message
 	Message string `json:"message"`
 
+	// Retryable is the API's explicit retry hint, independent of HTTP status.
+	Retryable bool `json:"retryable,omitempty"`
+
+	// Reason and Setting refine a structured error without retaining the full body.
+	Reason  string `json:"-"`
+	Setting string `json:"-"`
+
 	// Errors holds the messages from endpoints that report validation
 	// failures as a list rather than as a single message — a create
 	// rejected for several reasons at once returns one entry per reason.
@@ -152,11 +159,21 @@ func parseAPIError(resp *http.Response, body []byte) *APIError {
 		}
 	}
 
-	// Try to parse JSON body
+	// The original API uses error for a code. Create uses it for human
+	// text alongside code, and newer endpoints nest both under error.
 	if len(body) > 0 {
-		// Attempt JSON parse - if it fails, just use raw body as message
-		if err := json.Unmarshal(body, apiErr); err != nil {
+		payload := struct {
+			*APIError
+			Error json.RawMessage `json:"error"`
+			Code  string          `json:"code"`
+		}{APIError: apiErr}
+		if err := json.Unmarshal(body, &payload); err != nil {
 			apiErr.Message = string(body)
+		} else {
+			apiErr.ErrorCode = payload.Code
+			if len(payload.Error) > 0 {
+				apiErr.parseError(payload.Error, body)
+			}
 		}
 	}
 
@@ -168,10 +185,46 @@ func parseAPIError(resp *http.Response, body []byte) *APIError {
 	return apiErr
 }
 
+func (e *APIError) parseError(raw json.RawMessage, body []byte) {
+	var value string
+	if json.Unmarshal(raw, &value) == nil {
+		if e.ErrorCode == "" {
+			e.ErrorCode = value
+		} else if e.Message == "" {
+			e.Message = value
+		}
+		return
+	}
+
+	var nested struct {
+		Code      string          `json:"code"`
+		Message   string          `json:"message"`
+		Retryable bool            `json:"retryable"`
+		Details   json.RawMessage `json:"details"`
+	}
+	if json.Unmarshal(raw, &nested) != nil || (nested.Code == "" && nested.Message == "") {
+		e.Message = string(body)
+		return
+	}
+	e.ErrorCode, e.Message = nested.Code, nested.Message
+	e.Retryable = e.Retryable || nested.Retryable
+	var d struct {
+		Reason  string `json:"reason"`
+		Setting string `json:"setting"`
+		Limit   int    `json:"limit"`
+		Count   int    `json:"count"`
+	}
+	if json.Unmarshal(nested.Details, &d) == nil {
+		e.Reason, e.Setting = d.Reason, d.Setting
+		e.Limit, e.CurrentCount = d.Limit, d.Count
+	}
+}
+
 // IsAPIError checks if an error is an APIError and returns it.
 // Returns nil if the error is not an APIError.
 func IsAPIError(err error) *APIError {
-	if apiErr, ok := err.(*APIError); ok {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
 		return apiErr
 	}
 
