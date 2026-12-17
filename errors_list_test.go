@@ -2,6 +2,7 @@ package sprites
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -112,7 +113,7 @@ func TestStructuredConflict(t *testing.T) {
 // Ensure unexpected optional fields do not erase usable codes and reasons.
 func TestPartialErrorFields(t *testing.T) {
 	e := errorFromBody(t, 400, `{"error":"validation_failed","errors":{"name":["is taken"]}}`)
-	if e.ErrorCode != "validation_failed" {
+	if e.ErrorCode != "validation_failed" || !strings.Contains(e.Error(), "is taken") {
 		t.Fatalf("%+v", *e)
 	}
 	e = errorFromBody(t, 404, `{"error":"not_found","message":"Sprite not found","code":404}`)
