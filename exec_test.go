@@ -146,10 +146,20 @@ func TestCmdWaitReturnsExecProtocolError(t *testing.T) {
 			return
 		}
 		defer conn.Close()
-		_ = conn.WriteJSON(map[string]string{
+		// The direct client sends stdin EOF asynchronously. Closing with that
+		// frame unread can reset the TCP connection on Windows and lose the error.
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		kind, frame, err := conn.ReadMessage()
+		if err != nil || kind != websocket.BinaryMessage || !bytes.Equal(frame, []byte{byte(StreamStdinEOF)}) {
+			t.Errorf("expected stdin EOF, got type %d, frame %x, err %v", kind, frame, err)
+			return
+		}
+		if err := conn.WriteJSON(map[string]string{
 			"type":  "error",
 			"error": protocolError,
-		})
+		}); err != nil {
+			t.Errorf("sending exec error: %v", err)
+		}
 	}))
 	defer server.Close()
 
