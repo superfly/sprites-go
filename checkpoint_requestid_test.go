@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -160,3 +161,18 @@ func TestStreamErrorWithoutRequestIDIsUnchanged(t *testing.T) {
 }
 
 var _ io.ReadCloser = failingStreamBody{}
+
+// Ensure a rejected checkpoint exposes the structured conflict and recovery advice through wrapping.
+func TestCheckpointConflict(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Fly-Request-Id", "req-1")
+		w.WriteHeader(http.StatusConflict)
+		io.WriteString(w, `{"error":{"code":"checkpoint_already_exists","message":"List checkpoints.","details":{"reason":"id_in_use"}}}`)
+	}))
+	defer srv.Close()
+	_, err := New("test", WithBaseURL(srv.URL)).CreateCheckpoint(context.Background(), "demo")
+	var e *APIError
+	if !errors.As(err, &e) || e.ErrorCode != "checkpoint_already_exists" || e.Reason != "id_in_use" || e.RequestID != "req-1" || !strings.Contains(err.Error(), "API returned status 409: List checkpoints.") || !strings.Contains(err.Error(), "req-1") || strings.Contains(err.Error(), "{") {
+		t.Fatalf("conflict: %v", err)
+	}
+}

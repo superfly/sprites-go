@@ -64,6 +64,11 @@ func (c *Client) CreateCheckpointWithComment(ctx context.Context, spriteName str
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		if apiErr := parseAPIError(resp, body); apiErr != nil && apiErr.ErrorCode != "" && apiErr.Message != "" {
+			err := fmt.Errorf("API returned status %d: %w", resp.StatusCode, apiErr)
+			return nil, withRequestID(err, apiErr.RequestID)
+		}
+
 		return nil, StatusError(resp, body)
 	}
 
