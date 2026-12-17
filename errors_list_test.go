@@ -108,3 +108,19 @@ func TestStructuredConflict(t *testing.T) {
 		t.Fatalf("%+v", *e)
 	}
 }
+
+// Ensure unexpected optional fields do not erase usable codes and reasons.
+func TestPartialErrorFields(t *testing.T) {
+	e := errorFromBody(t, 400, `{"error":"validation_failed","errors":{"name":["is taken"]}}`)
+	if e.ErrorCode != "validation_failed" {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 404, `{"error":"not_found","message":"Sprite not found","code":404}`)
+	if e.ErrorCode != "not_found" || e.Message != "Sprite not found" {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 429, `{"error":{"code":"org_limit_exceeded","details":{"reason":"quota","setting":"disk","limit":"8GB"}}}`)
+	if e.Reason != "quota" || e.Setting != "disk" || e.Limit != 0 {
+		t.Fatalf("%+v", *e)
+	}
+}

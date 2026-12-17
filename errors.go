@@ -165,15 +165,16 @@ func parseAPIError(resp *http.Response, body []byte) *APIError {
 		payload := struct {
 			*APIError
 			Error json.RawMessage `json:"error"`
-			Code  string          `json:"code"`
+			Code  json.RawMessage `json:"code"`
 		}{APIError: apiErr}
-		if err := json.Unmarshal(body, &payload); err != nil {
+		// A mismatched optional field must not hide a valid error code.
+		err := json.Unmarshal(body, &payload)
+		_ = json.Unmarshal(payload.Code, &apiErr.ErrorCode)
+		if len(payload.Error) > 0 {
+			apiErr.parseError(payload.Error, body)
+		}
+		if err != nil && apiErr.Message == "" && apiErr.ErrorCode == "" {
 			apiErr.Message = string(body)
-		} else {
-			apiErr.ErrorCode = payload.Code
-			if len(payload.Error) > 0 {
-				apiErr.parseError(payload.Error, body)
-			}
 		}
 	}
 
@@ -214,7 +215,9 @@ func (e *APIError) parseError(raw json.RawMessage, body []byte) {
 		Limit   int    `json:"limit"`
 		Count   int    `json:"count"`
 	}
-	if json.Unmarshal(nested.Details, &d) == nil {
+	if len(nested.Details) > 0 {
+		// Keep fields decoded independently of optional, nonnumeric limits.
+		_ = json.Unmarshal(nested.Details, &d)
 		e.Reason, e.Setting = d.Reason, d.Setting
 		e.Limit, e.CurrentCount = d.Limit, d.Count
 	}
