@@ -125,3 +125,19 @@ func TestPartialErrorFields(t *testing.T) {
 		t.Fatalf("%+v", *e)
 	}
 }
+
+// Ensure nested errors refine the fields they specify without dropping other details.
+func TestMixedAPIErrorEnvelopes(t *testing.T) {
+	e := errorFromBody(t, 400, `{"error":"invalid","message":"Invalid input","errors":{"name":["is taken"]}}`)
+	if e.ErrorCode != "invalid" || !strings.Contains(e.Error(), "is taken") {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 409, `{"message":"Try again.","error":{"code":"name_being_deleted"}}`)
+	if e.Message != "Try again." || e.ErrorCode != "name_being_deleted" {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 429, `{"code":"org_limit_exceeded","limit":4,"current_count":4,"error":{"message":"Check quota.","details":{"reason":"quota"}}}`)
+	if e.Message != "Check quota." || e.ErrorCode != "org_limit_exceeded" || e.Limit != 4 || e.CurrentCount != 4 || e.Reason != "quota" {
+		t.Fatalf("%+v", *e)
+	}
+}
