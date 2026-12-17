@@ -92,6 +92,9 @@ func commandConnectionError(operation string, cause error, resp *http.Response, 
 			apiErr.UpgradeURL = "" // Do not retain arbitrary response URLs in diagnostics.
 			e.causes = append(e.causes, apiErr)
 			e.message += ": " + apiErr.Message
+			if apiErr.IsActiveSpriteLimitExceeded() {
+				return e
+			}
 		} else if detail := sanitizeConnectionDetail(string(body), header); detail != "" {
 			e.message += ": " + detail
 		}

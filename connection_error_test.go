@@ -114,3 +114,26 @@ func TestConnectionDiagnosticsPartialBody(t *testing.T) {
 		}
 	}
 }
+
+// Ensure only a confirmed running Sprite quota replaces handshake noise with actionable advice.
+func TestActiveSpriteLimit(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		active     bool
+	}{
+		{`{"error":{"code":"org_limit_exceeded","message":"quota","details":{"setting":"max_active_sprites","limit":12}}}`, "12 running Sprites", true},
+		{`{"error":{"code":"org_limit_exceeded","details":{"setting":"max_active_sprites"}}}`, "running Sprite limit", true},
+		{`{"error":{"code":"org_limit_exceeded","message":"storage","details":{"setting":"max_storage"}}}`, "storage", false},
+		{`{"error":"sprite_creation_rate_limited","message":"slow down"}`, "slow down", false},
+	} {
+		resp := &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {"13"}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		err := commandConnectionError("session", websocket.ErrBadHandshake, resp, nil)
+		e := IsAPIError(err)
+		if e == nil || e.IsConcurrentLimitExceeded() != tc.active || e.GetRetryAfterSeconds() != 13 || !errors.Is(err, websocket.ErrBadHandshake) {
+			t.Fatalf("%+v", err)
+		}
+		if !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "Stop an unused Sprite") != tc.active || (tc.active && strings.Contains(err.Error(), "bad handshake")) {
+			t.Errorf("%v", err)
+		}
+	}
+}

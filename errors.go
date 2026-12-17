@@ -109,7 +109,12 @@ func (e *APIError) IsCreationRateLimited() bool {
 
 // IsConcurrentLimitExceeded returns true if this is a concurrent sprite limit error
 func (e *APIError) IsConcurrentLimitExceeded() bool {
-	return e.ErrorCode == ErrCodeConcurrentLimitExceeded
+	return e.ErrorCode == ErrCodeConcurrentLimitExceeded || e.IsActiveSpriteLimitExceeded()
+}
+
+// IsActiveSpriteLimitExceeded identifies an organization quota on running Sprites.
+func (e *APIError) IsActiveSpriteLimitExceeded() bool {
+	return e.StatusCode == http.StatusTooManyRequests && e.ErrorCode == "org_limit_exceeded" && e.Setting == "max_active_sprites"
 }
 
 // GetRetryAfterSeconds returns the number of seconds to wait before retrying.
@@ -177,6 +182,14 @@ func parseAPIError(resp *http.Response, body []byte) *APIError {
 		if err != nil {
 			apiErr.Message = string(body)
 		}
+	}
+
+	if apiErr.IsActiveSpriteLimitExceeded() {
+		apiErr.Message = "Your organization has reached its running Sprite limit."
+		if apiErr.Limit > 0 {
+			apiErr.Message = fmt.Sprintf("Your organization has reached its limit of %d running Sprites.", apiErr.Limit)
+		}
+		apiErr.Message += " Stop an unused Sprite or wait for one to stop, then try again."
 	}
 
 	// Fallback message if nothing was parsed
