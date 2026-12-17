@@ -207,6 +207,7 @@ func (e *APIError) parseError(raw json.RawMessage, body []byte) {
 		} else if e.Message == "" {
 			e.Message = value
 		}
+
 		return
 	}
 
