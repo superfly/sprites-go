@@ -83,6 +83,8 @@ func commandConnectionError(operation string, cause error, resp *http.Response, 
 		if apiErr := parseAPIError(resp, body); apiErr != nil {
 			apiErr.Message = sanitizeConnectionDetail(apiErr.Error(), header)
 			apiErr.ErrorCode = sanitizeConnectionDetail(apiErr.ErrorCode, header)
+			apiErr.Reason = sanitizeConnectionDetail(apiErr.Reason, header)
+			apiErr.Setting = sanitizeConnectionDetail(apiErr.Setting, header)
 			for i := range apiErr.Errors {
 				apiErr.Errors[i] = sanitizeConnectionDetail(apiErr.Errors[i], header)
 			}

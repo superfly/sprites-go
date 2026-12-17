@@ -2,6 +2,7 @@ package sprites
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -79,5 +80,64 @@ func TestAPIErrorFallsBackWithoutAnyMessage(t *testing.T) {
 	if got, want := errorFromBody(t, http.StatusInternalServerError, `{"errors":[]}`).Error(),
 		"API error (status 500)"; got != want {
 		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+// Ensure Sprite name conflicts preserve the API code separately from retry advice.
+func TestCreateNameConflict(t *testing.T) {
+	for _, tc := range []struct {
+		body, code, message string
+		retry               bool
+	}{
+		{`{"code":"name_being_deleted","error":"Retry after deletion.","retryable":true}`, "name_being_deleted", "Retry after deletion.", true},
+		{`{"code":"already_exists","error":"Choose another name."}`, "already_exists", "Choose another name.", false},
+		{`{"code":"already_exists","message":"Existing sprite","error":"short"}`, "already_exists", "Existing sprite", false},
+		{`{"error":"sprite_creation_rate_limited","message":"Wait."}`, "sprite_creation_rate_limited", "Wait.", false},
+	} {
+		e := errorFromBody(t, 409, tc.body)
+		if e.ErrorCode != tc.code || e.Message != tc.message || e.Error() != tc.message || e.Retryable != tc.retry {
+			t.Errorf("%s: %+v", tc.body, *e)
+		}
+	}
+}
+
+// Ensure structured conflicts keep the actionable reason and request ID without exposing the body.
+func TestStructuredConflict(t *testing.T) {
+	resp := &http.Response{StatusCode: 409, Header: http.Header{"Fly-Request-Id": {"trace"}}}
+	e := ParseAPIError(resp, []byte(`{"error":{"code":"idempotency_conflict","message":"Inspect the destination.","details":{"reason":"destination_indexed","other":"hidden"}}}`))
+	if e.ErrorCode != "idempotency_conflict" || e.Reason != "destination_indexed" || e.RequestID != "trace" || e.Error() != "Inspect the destination." {
+		t.Fatalf("%+v", *e)
+	}
+}
+
+// Ensure unexpected optional fields do not erase usable codes and reasons.
+func TestPartialErrorFields(t *testing.T) {
+	e := errorFromBody(t, 400, `{"error":"validation_failed","errors":{"name":["is taken"]}}`)
+	if e.ErrorCode != "validation_failed" || !strings.Contains(e.Error(), "is taken") {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 404, `{"error":"not_found","message":"Sprite not found","code":404}`)
+	if e.ErrorCode != "not_found" || e.Message != "Sprite not found" {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 429, `{"error":{"code":"org_limit_exceeded","details":{"reason":"quota","setting":"disk","limit":"8GB"}}}`)
+	if e.Reason != "quota" || e.Setting != "disk" || e.Limit != 0 {
+		t.Fatalf("%+v", *e)
+	}
+}
+
+// Ensure nested errors refine the fields they specify without dropping other details.
+func TestMixedAPIErrorEnvelopes(t *testing.T) {
+	e := errorFromBody(t, 400, `{"error":"invalid","message":"Invalid input","errors":{"name":["is taken"]}}`)
+	if e.ErrorCode != "invalid" || !strings.Contains(e.Error(), "is taken") {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 409, `{"message":"Try again.","error":{"code":"name_being_deleted"}}`)
+	if e.Message != "Try again." || e.ErrorCode != "name_being_deleted" {
+		t.Fatalf("%+v", *e)
+	}
+	e = errorFromBody(t, 429, `{"code":"org_limit_exceeded","limit":4,"current_count":4,"error":{"message":"Check quota.","details":{"reason":"quota"}}}`)
+	if e.Message != "Check quota." || e.ErrorCode != "org_limit_exceeded" || e.Limit != 4 || e.CurrentCount != 4 || e.Reason != "quota" {
+		t.Fatalf("%+v", *e)
 	}
 }
