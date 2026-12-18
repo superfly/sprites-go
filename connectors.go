@@ -18,6 +18,8 @@ type ConnectorsAPI interface {
 	Balance(ctx context.Context, id string, opts ...Option) (*ConnectionBalanceResponse, error)
 	Usage(ctx context.Context, id string, opts ...Option) (*ConnectionUsageResponse, error)
 	AuthorizeOAuth(ctx context.Context, provider string, params ConnectorAuthorizeOAuthParams, opts ...Option) (*OAuthAuthorizeResponse, error)
+	AuthorizeCustomMCP(ctx context.Context, params ConnectorAuthorizeCustomMCPParams, opts ...Option) (*OAuthAuthorizeResponse, error)
+	Reauthorize(ctx context.Context, id string, opts ...Option) (*OAuthAuthorizeResponse, error)
 	CompleteOAuth(ctx context.Context, provider string, params ConnectorCompleteOAuthParams, opts ...Option) (*ConnectionResponse, error)
 }
 
@@ -218,6 +220,39 @@ func (s *ConnectorsService) AuthorizeOAuth(ctx context.Context, provider string,
 		method:   "GET",
 		path:     "/oauth/" + url.PathEscape(provider) + "/authorize",
 		query:    params.query(),
+		accept:   "application/json",
+		security: []string{"bearerAuth"},
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[OAuthAuthorizeResponse](resp)
+}
+
+// Authorize a new Custom MCP connection
+//
+// Discover a remote MCP server and start browser authorization. Open the returned authorization URL in a browser to complete setup.
+func (s *ConnectorsService) AuthorizeCustomMCP(ctx context.Context, params ConnectorAuthorizeCustomMCPParams, opts ...Option) (*OAuthAuthorizeResponse, error) {
+	resp, err := s.client.send(ctx, request{
+		method:   "POST",
+		path:     "/oauth/custom_mcp/authorize",
+		body:     params,
+		accept:   "application/json",
+		security: []string{"bearerAuth"},
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[OAuthAuthorizeResponse](resp)
+}
+
+// Reauthorize a connector
+//
+// Start browser authorization for an existing Custom MCP connection using its saved endpoint and scopes. Completing consent renews its grant in place and keeps its gateway URL and access policy.
+func (s *ConnectorsService) Reauthorize(ctx context.Context, id string, opts ...Option) (*OAuthAuthorizeResponse, error) {
+	resp, err := s.client.send(ctx, request{
+		method:   "POST",
+		path:     "/oauth/connections/" + url.PathEscape(id) + "/reauthorize",
 		accept:   "application/json",
 		security: []string{"bearerAuth"},
 	}, opts)

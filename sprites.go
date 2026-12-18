@@ -102,7 +102,7 @@ func (s *SpritesService) Stream(ctx context.Context, params SpriteStreamParams, 
 //
 // Returns once the Sprite is running, or created with `start: false`. Pulling a new image can take minutes. Commands run as the image's default user: `sprite` in the base image, root in most others.
 //
-// An organization's plan sets how fast it can create Sprites and how many can run at once (by default 10 creates a minute and 10 running). Past either limit the create answers 429 with a `Retry-After` header: `rate_limited` for the create rate (`details.setting` is `sprite_creates_per_minute`, and `details.retry_ms` says when the window reopens), or `org_limit_exceeded` for running Sprites (`details.setting` is `max_active_sprites`). A Sprites 1 create answers `sprite_creation_rate_limited` or `concurrent_sprite_limit_exceeded` instead.
+// An organization's plan sets how fast it can create Sprites and how many can run at once (by default 10 creates a minute and 10 running). Past either limit the create answers 429 with a `Retry-After` header: `rate_limited` for the create rate (`details.setting` is `sprite_creates_per_minute`, and `details.retry_ms` says when the window reopens), or `org_limit_exceeded` for running Sprites (`details.setting` is `max_active_sprites`, and `upgrade_url` beside `error` is where to change the plan). A Sprites 1 create answers `sprite_creation_rate_limited` or `concurrent_sprite_limit_exceeded` instead.
 //
 // A name already in use answers 409 with `code` `already_exists`; a name whose Sprite is still being deleted answers 409 `name_being_deleted` with `retryable` true.
 func (s *SpritesService) Create(ctx context.Context, params SpriteCreateParams, opts ...Option) (*SpriteResponse, error) {
@@ -221,7 +221,7 @@ func (s *SpritesService) Stop(ctx context.Context, name string, params SpriteSto
 
 // Suspend a Sprite
 //
-// Saves the Sprite's memory and stops it. Its next start carries on where it was, with the same processes and in-memory state: in seconds on the machine it ran on, which keeps its memory, or, once its memory is saved to storage (after a while, or when Fly needs that machine), on any machine, with a new IP. A suspend that cannot save the memory of a running Sprite warm-stops it instead, as a stop does, and `sprite_stopped` has a `reason`: `ephemeral_disk`, `network_policy` (a Sprite with a network policy cannot suspend), `memory_too_large` (a Sprite with more than 16 GiB of memory cannot suspend), or `suspend_failed`, after which the Sprite may be stopped rather than warm. Suspending a warm or stopped Sprite leaves it as it is (`reason: not_running`), and a suspended one stays suspended. Changing a suspended Sprite's CPUs or memory, or giving it a network policy, discards its saved memory. Takes a stop's `wake_after_ms`, `shutdown_timeout_ms`, and `force` (a forced suspend is a cold stop). Streams `sprite_status` lines, then `sprite_stopped`.
+// Saves the Sprite's memory and stops it. Its next start carries on where it was, with the same processes and in-memory state: in seconds on the machine it ran on, which keeps its memory, or, once its memory is saved to storage (after a while, or when Fly needs that machine), on any machine, with a new IP. A suspend that cannot save the memory of a running Sprite warm-stops it instead, as a stop does, and `sprite_stopped` has a `reason`: `ephemeral_disk`, `network_policy` (some Sprites with a network policy cannot suspend), `memory_too_large` (a Sprite with more than 16 GiB of memory cannot suspend), or `suspend_failed`, after which the Sprite may be stopped rather than warm. Suspending a warm or stopped Sprite leaves it as it is (`reason: not_running`), and a suspended one stays suspended. Changing a suspended Sprite's CPUs or memory, or giving it a network policy, discards its saved memory. Takes a stop's `wake_after_ms`, `shutdown_timeout_ms`, and `force` (a forced suspend is a cold stop). Streams `sprite_status` lines, then `sprite_stopped`.
 func (s *SpritesService) Suspend(ctx context.Context, name string, params SpriteStopParams, opts ...Option) (*Stream[SpriteStopEvent], error) {
 	r := request{
 		method:   "POST",
@@ -467,6 +467,7 @@ func (s *CheckpointsService) Restore(ctx context.Context, name string, checkpoin
 }
 
 type ExecSessionAPI interface {
+	List(ctx context.Context, name string, opts ...Option) (*ExecSessionList, error)
 	Kill(ctx context.Context, name string, sessionID string, params ExecKillParams, opts ...Option) (*ExecKillResponse, error)
 }
 
@@ -495,6 +496,22 @@ func (s *ExecService) run(ctx context.Context, name string, params ExecRunParams
 		return nil, err
 	}
 	return newStream(resp, decodeSpriteExecEvent), nil
+}
+
+// List exec sessions
+//
+// Lists the open sessions, including commands still running from `POST /exec`. Each holds one of the Sprite's concurrent exec slots, and `POST /exec/{session_id}/kill` signals any of them.
+func (s *ExecService) List(ctx context.Context, name string, opts ...Option) (*ExecSessionList, error) {
+	resp, err := s.client.send(ctx, request{
+		method:   "GET",
+		path:     "/sprites/" + url.PathEscape(name) + "/exec",
+		accept:   "application/json",
+		security: []string{"bearerAuth"},
+	}, opts)
+	if err != nil {
+		return nil, err
+	}
+	return decodeJSON[ExecSessionList](resp)
 }
 
 // Signal an exec session
@@ -527,7 +544,7 @@ type FilesService struct {
 
 // Write a file
 //
-// The body is the file's bytes. Send `Content-Type: application/octet-stream`; another type may be parsed as a form and the file written empty. Starts a stopped Sprite. If the provider connection closes before the result arrives, answers 503 `control_plane_unavailable`. The write may have partially or fully completed; verify the file's state before retrying.
+// The body is the file's bytes. Send `Content-Type: application/octet-stream`; another type may be parsed as a form and the file written empty. Starts a stopped Sprite. If the provider connection closes before the result arrives, answers 503 `control_plane_unavailable`. The write may have partially or fully completed; verify the file's state before retrying. Answers 429 `concurrency_limited` with a `Retry-After` header when the Sprite has too many writes in progress at once (about 16); the file is unchanged, so send it again.
 func (s *FilesService) Write(ctx context.Context, name string, params FileWriteParams, body io.Reader, opts ...Option) (*FsWriteResponse, error) {
 	resp, err := s.client.send(ctx, request{
 		method:      "PUT",
