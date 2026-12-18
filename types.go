@@ -373,6 +373,8 @@ type Connection struct {
 	UserID *string `json:"user_id,omitempty"`
 	// When the stored token expires, if the provider issues expiring tokens.
 	TokenExpiresAt *time.Time `json:"token_expires_at,omitempty"`
+	// Whether Sprites has detected that a Custom MCP connection needs reauthorization.
+	NeedsReauth *bool `json:"needs_reauth,omitempty"`
 	// When the connector was created.
 	InsertedAt time.Time `json:"inserted_at"`
 	// When the connector was last updated.
@@ -451,6 +453,16 @@ type ConnectionUsage struct {
 type ConnectionUsageResponse struct {
 	// Usage from the Sprites gateway's own telemetry. It lags ingestion and may differ from the provider's balance.
 	Usage ConnectionUsage `json:"usage"`
+}
+
+// Start authorization for a new Custom MCP connection
+type ConnectorAuthorizeCustomMCPParams struct {
+	// HTTPS Streamable HTTP endpoint for the MCP server.
+	ServerURL string `json:"server_url"`
+	// Display name for the connection. Defaults to a name derived from the MCP server hostname.
+	ConnectionName Opt[string] `json:"connection_name,omitzero"`
+	// Comma-separated OAuth scopes to request.
+	Scopes Opt[string] `json:"scopes,omitzero"`
 }
 
 // OAuth authorize query parameters
