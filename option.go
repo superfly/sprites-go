@@ -5,7 +5,13 @@ import (
 	"maps"
 	"net/http"
 	"strings"
+	"time"
 )
+
+// defaultTimeout is how long one attempt at a request may take, unless the caller
+// set a timeout. Creating a Sprite from a large image the platform hasn't pulled
+// yet can take over two minutes.
+const defaultTimeout = 5 * time.Minute
 
 // An Option configures a Client, or a single request when passed to a method.
 type Option func(*config)
@@ -17,6 +23,7 @@ type config struct {
 	userAgent   string
 	credentials map[string]credential
 	maxRetries  int
+	timeout     *time.Duration // nil unless WithTimeout set it
 	signals     *clientsignals.Signals
 }
 
@@ -32,16 +39,25 @@ func WithBaseURL(baseURL string) Option {
 	}
 }
 
-// WithHTTPClient sends requests with client instead of http.DefaultClient.
+// WithHTTPClient sends requests with client instead of http.DefaultClient. A
+// nil client means http.DefaultClient.
 func WithHTTPClient(client *http.Client) Option {
+	if client == nil {
+		client = http.DefaultClient
+	}
 	return func(c *config) {
 		c.httpClient = client
 	}
 }
 
-// WithHeader sets a header on every request.
+// WithHeader sets a header on every request. Setting User-Agent is the same as
+// WithUserAgent.
 func WithHeader(key, value string) Option {
 	return func(c *config) {
+		if http.CanonicalHeaderKey(key) == "User-Agent" {
+			c.userAgent = value
+			return
+		}
 		c.header.Set(key, value)
 	}
 }
@@ -65,6 +81,23 @@ func WithClientSignals(sig *clientsignals.Signals) Option {
 func WithMaxRetries(n int) Option {
 	return func(c *config) {
 		c.maxRetries = n
+	}
+}
+
+// WithTimeout sets how long each attempt at a request may take, including
+// reading the response. It overrides the Timeout of the HTTP client, and 0 goes
+// back to that Timeout, or to no limit if the client has none. Without this
+// option, the limit is the HTTP client's Timeout if it has one, or else 5
+// minutes. Creating a Sprite from a very large image can need more.
+//
+// A GET, PUT or DELETE that gets no response in time is retried, so it can take
+// longer than this in total. Use the context to limit the total.
+//
+// This does not apply to streams and file uploads, but the HTTP client's Timeout
+// does. Use the context to limit those instead.
+func WithTimeout(d time.Duration) Option {
+	return func(c *config) {
+		c.timeout = &d
 	}
 }
 
