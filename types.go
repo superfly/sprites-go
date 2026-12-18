@@ -792,6 +792,29 @@ type ExecRunParams struct {
 	Stream Opt[bool] `json:"stream,omitzero"`
 }
 
+// A session.
+type ExecSession struct {
+	// The session ID, which `kill` takes. Reconnecting takes it too, except for a command run with `POST /exec`.
+	ID string `json:"id"`
+	// The command line, with its arguments joined by spaces.
+	Command string `json:"command"`
+	// Whether the session has a terminal.
+	Tty bool `json:"tty"`
+	// The working directory the command was given, or null if none was.
+	Workdir *string   `json:"workdir,omitempty"`
+	Created time.Time `json:"created"`
+	// Creation time in Unix milliseconds. A Sprites 1 Sprite leaves it out.
+	CreatedAtMs *int64 `json:"created_at_ms,omitempty"`
+	// Whether the command is still running. On a Sprites 1 Sprite, whether the session has recent output or attached clients.
+	IsActive bool `json:"is_active"`
+}
+
+// Exec sessions open on the Sprite.
+type ExecSessionList struct {
+	Count    int64         `json:"count"`
+	Sessions []ExecSession `json:"sessions"`
+}
+
 // The command was accepted.
 type ExecStatusEvent struct {
 	Argv   []string `json:"argv,omitempty"`
@@ -2294,7 +2317,7 @@ type URLSettings struct {
 type URLSettingsRequest struct {
 	// Authentication type (default: sprite)
 	Auth URLAuth `json:"auth,omitempty"`
-	// Who may access a sprite-authenticated URL (default: admins)
+	// Who may access a sprite-authenticated URL (default: admins). Send it with `auth` `sprite`; without `auth` the request fails with `invalid_url_settings`.
 	PrivateAccess URLPrivateAccess `json:"private_access,omitempty"`
 }
 
@@ -2302,7 +2325,7 @@ type URLSettingsRequest struct {
 type URLSettingsUpdateRequest struct {
 	// Authentication type (default: sprite)
 	Auth URLAuth `json:"auth,omitempty"`
-	// Who may access a sprite-authenticated URL (default: admins)
+	// Who may access a sprite-authenticated URL (default: admins). Send it with `auth` `sprite`; without `auth` the request fails with `invalid_url_settings`.
 	PrivateAccess URLPrivateAccess `json:"private_access,omitempty"`
 	// Auth for named HTTP services, keyed by service name. Named services alone leave the `http` service's auth as it is.
 	Services Opt[map[string]ServiceURLSettingsParams] `json:"services,omitzero"`
