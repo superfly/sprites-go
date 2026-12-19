@@ -34,10 +34,11 @@ func (c *Client) ListSessions(ctx context.Context, spriteName string) ([]*Sessio
 	}
 	defer resp.Body.Close()
 
-	// Check status
+	// Check status. The text is StatusError's; the APIError underneath lets
+	// callers tell a missing sprite from other failures.
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return nil, StatusError(resp, body)
+		return nil, typedStatusError(resp, body)
 	}
 
 	// Parse response
