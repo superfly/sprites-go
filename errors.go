@@ -303,6 +303,34 @@ func StatusError(resp *http.Response, body []byte) error {
 	return errors.New(msg)
 }
 
+// typedStatusError is StatusError with the parsed APIError underneath, so
+// errors.As can find the status and the API's error code while the text stays
+// what callers have always seen. It is StatusError itself for a response that
+// is not an error.
+func typedStatusError(resp *http.Response, body []byte) error {
+	err := StatusError(resp, body)
+
+	apiErr := parseAPIError(resp, body)
+	if apiErr == nil {
+		return err
+	}
+
+	return &statusAPIError{msg: err.Error(), apiErr: apiErr}
+}
+
+// statusAPIError carries StatusError's text and unwraps to the APIError
+// parsed from the same response.
+type statusAPIError struct {
+	msg    string
+	apiErr *APIError
+}
+
+// Error returns the StatusError text.
+func (e *statusAPIError) Error() string { return e.msg }
+
+// Unwrap returns the parsed APIError.
+func (e *statusAPIError) Unwrap() error { return e.apiErr }
+
 // withRequestID adds response correlation to an error while preserving the
 // original error for errors.Is/errors.As. Errors without a request ID retain
 // their original identity and text.
