@@ -81,7 +81,7 @@ func (s *ConnectorsService) Update(ctx context.Context, id string, params Connec
 
 // Delete a connector
 //
-// Delete a connector and its encrypted credentials.
+// Delete a connector and its encrypted credentials. A managed OpenRouter connector that still holds prepaid credit is kept and answers 409.
 func (s *ConnectorsService) Delete(ctx context.Context, id string, opts ...Option) error {
 	resp, err := s.client.send(ctx, request{
 		method:   "DELETE",
