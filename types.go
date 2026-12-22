@@ -1749,7 +1749,7 @@ type SpriteCreateParams struct {
 	Name string `json:"name"`
 	// URL access configuration
 	URLSettings URLSettingsRequest `json:"url_settings,omitzero"`
-	// Labels to assign to the sprite
+	// Labels to assign to the sprite. Each must start with a letter or digit and use only letters, digits, `_`, `.`, `:`, `=`, `/` and `-`, up to 128 bytes. Labels starting with `sprite.` or `sprite:` are reserved.
 	Labels Opt[[]string] `json:"labels,omitzero"`
 	// False creates the Sprite without starting it. Default true; create then returns once the Sprite is running, which can take minutes for a new image.
 	Start           Opt[bool]                `json:"start,omitzero"`
@@ -2087,7 +2087,7 @@ func (p SpriteStreamParams) query() url.Values {
 type SpriteUpdateParams struct {
 	// URL access configuration to update
 	URLSettings URLSettingsUpdateRequest `json:"url_settings,omitzero"`
-	// Replaces the labels. Restricted tokens cannot change labels.
+	// Replaces the labels. Restricted tokens cannot change labels. Each must start with a letter or digit and use only letters, digits, `_`, `.`, `:`, `=`, `/` and `-`, up to 128 bytes. Labels starting with `sprite.` or `sprite:` are reserved.
 	Labels Opt[[]string] `json:"labels,omitzero"`
 	// Labels to add to the current ones. Not with `labels`.
 	AddLabels Opt[[]string] `json:"add_labels,omitzero"`
