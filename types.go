@@ -133,7 +133,7 @@ type Automation struct {
 
 // One action per automation
 type AutomationAction struct {
-	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite if the run found it suspended or its config sets auto_idle to suspend, and warm-stops it otherwise.
+	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite. If its config sets auto_idle to warm or false, it warm-stops instead, unless the run found it suspended.
 	After AutomationActionAfter `json:"after,omitempty"`
 	// Required for exec. Run a script for shell syntax or multiple steps.
 	Argv []string `json:"argv,omitempty"`
@@ -167,7 +167,7 @@ const (
 
 // One action per automation
 type AutomationActionParams struct {
-	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite if the run found it suspended or its config sets auto_idle to suspend, and warm-stops it otherwise.
+	// Exec only. none (default) takes no further lifecycle action; normal auto-idle still applies. sleep_if_woken sleeps after the batch only if it woke the sprite. sleep always sleeps after the batch, even if already awake or the command fails; it overrides simultaneous wake actions and other after policies. Sleeping suspends the sprite. If its config sets auto_idle to warm or false, it warm-stops instead, unless the run found it suspended.
 	After AutomationActionAfter `json:"after,omitempty"`
 	// Required for exec. Run a script for shell syntax or multiple steps.
 	Argv Opt[[]string] `json:"argv,omitzero"`
@@ -373,6 +373,8 @@ type Connection struct {
 	UserID *string `json:"user_id,omitempty"`
 	// When the stored token expires, if the provider issues expiring tokens.
 	TokenExpiresAt *time.Time `json:"token_expires_at,omitempty"`
+	// Whether Sprites has detected that a Custom MCP connection needs reauthorization.
+	NeedsReauth *bool `json:"needs_reauth,omitempty"`
 	// When the connector was created.
 	InsertedAt time.Time `json:"inserted_at"`
 	// When the connector was last updated.
@@ -451,6 +453,16 @@ type ConnectionUsage struct {
 type ConnectionUsageResponse struct {
 	// Usage from the Sprites gateway's own telemetry. It lags ingestion and may differ from the provider's balance.
 	Usage ConnectionUsage `json:"usage"`
+}
+
+// Start authorization for a new Custom MCP connection
+type ConnectorAuthorizeCustomMCPParams struct {
+	// HTTPS Streamable HTTP endpoint for the MCP server.
+	ServerURL string `json:"server_url"`
+	// Display name for the connection. Defaults to a name derived from the MCP server hostname.
+	ConnectionName Opt[string] `json:"connection_name,omitzero"`
+	// Comma-separated OAuth scopes to request.
+	Scopes Opt[string] `json:"scopes,omitzero"`
 }
 
 // OAuth authorize query parameters
@@ -780,6 +792,29 @@ type ExecRunParams struct {
 	Stream Opt[bool] `json:"stream,omitzero"`
 }
 
+// A session.
+type ExecSession struct {
+	// The session ID, which `kill` takes. Reconnecting takes it too, except for a command run with `POST /exec`.
+	ID string `json:"id"`
+	// The command line, with its arguments joined by spaces.
+	Command string `json:"command"`
+	// Whether the session has a terminal.
+	Tty bool `json:"tty"`
+	// The working directory the command was given, or null if none was.
+	Workdir *string   `json:"workdir,omitempty"`
+	Created time.Time `json:"created"`
+	// Creation time in Unix milliseconds. A Sprites 1 Sprite leaves it out.
+	CreatedAtMs *int64 `json:"created_at_ms,omitempty"`
+	// Whether the command is still running. On a Sprites 1 Sprite, whether the session has recent output or attached clients.
+	IsActive bool `json:"is_active"`
+}
+
+// Exec sessions open on the Sprite.
+type ExecSessionList struct {
+	Count    int64         `json:"count"`
+	Sessions []ExecSession `json:"sessions"`
+}
+
 // The command was accepted.
 type ExecStatusEvent struct {
 	Argv   []string `json:"argv,omitempty"`
@@ -788,45 +823,10 @@ type ExecStatusEvent struct {
 	Status *string  `json:"status,omitempty"`
 }
 
-type FileWriteParams struct {
-	// Absolute path, or relative to `workingDir`.
-	Path string `json:"path"`
-	// Base for a relative `path`.
-	WorkingDir Opt[string] `json:"workingDir,omitzero"`
-	// Octal mode. Default `0644`.
-	Mode Opt[string] `json:"mode,omitzero"`
-	// Create missing directories. Default true.
-	MkdirParents Opt[bool] `json:"mkdirParents,omitzero"`
-}
-
-func (p FileWriteParams) query() url.Values {
-	q := url.Values{}
-	q.Set("path", p.Path)
-	if v, ok := p.WorkingDir.Get(); ok {
-		q.Set("workingDir", v)
-	}
-	if v, ok := p.Mode.Get(); ok {
-		q.Set("mode", v)
-	}
-	if v, ok := p.MkdirParents.Get(); ok {
-		q.Set("mkdirParents", strconv.FormatBool(v))
-	}
-	return q
-}
-
 // The final event: the new Sprite.
 type ForkEvent struct {
 	Sprite     *Sprite `json:"sprite,omitempty"`
 	SpriteName *string `json:"sprite_name,omitempty"`
-}
-
-// The written file.
-type FsWriteResponse struct {
-	// Octal, such as `0644`.
-	Mode string `json:"mode"`
-	Path string `json:"path"`
-	// Bytes written.
-	Size int64 `json:"size"`
 }
 
 // An imported OCI image.
@@ -1633,11 +1633,11 @@ const (
 
 // Image, resources, idle policy, and init.
 type SpriteConfig struct {
-	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `warm` (the default) warm-stops it; `suspend` suspends it, so the next request finds its processes as they were; `false` keeps it running until you stop it. Takes effect at the next cold start.
+	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `suspend` (the default) suspends it, so the next request finds its processes as they were; `warm` warm-stops it; `false` keeps it running until you stop it. One that cannot suspend, with an ephemeral disk, more than 16 GiB of memory, or in some cases a network policy, warm-stops instead. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	AutoIdle AutoIdle `json:"auto_idle,omitzero"`
 	// True gives the Sprite an ephemeral disk: every cold start rebuilds it from the image, and its writes stay on the host running it. The Sprite keeps its identity when its disk starts over. A warm stop keeps the disk. A cold stop, idle eviction to cold, a host release, or a platform re-home rebuilds it. `max_disk_gb` is its size: 20 GiB by default, at most 100 GiB. Such a Sprite has no checkpoints and cannot be restored or forked. Those requests fail with 409 `ephemeral_disk`. Default false. Fixed at creation.
 	EphemeralDisk *bool `json:"ephemeral_disk,omitempty"`
-	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. Takes effect at the next cold start.
+	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	IdleTimeoutMs *int64 `json:"idle_timeout_ms,omitempty"`
 	// Create only, never stored or returned: base64 of `USER:PASSWORD` or `USER:TOKEN` for a private image's registry (the `auth` value in ~/.docker/config.json). Makes `image_visibility` `private`, keeping the image to your organization.
 	ImageAuth *string `json:"image_auth,omitempty"`
@@ -1651,7 +1651,7 @@ type SpriteConfig struct {
 	MaxCPUs *int64 `json:"max_cpus,omitempty"`
 	// Root filesystem in GiB, up to 1024 and no smaller than the image. Default 100. An ephemeral disk defaults to 20 and may be at most 100. Fixed at creation.
 	MaxDiskGb *float64 `json:"max_disk_gb,omitempty"`
-	// Memory in GiB. Fractional values up to 32 are supported. Default 4.
+	// Memory in GiB. Fractional values up to 32 are supported. Default 8.
 	MaxRAMGb *float64 `json:"max_ram_gb,omitempty"`
 	// For example `linux/amd64`.
 	Platform *string `json:"platform,omitempty"`
@@ -1688,11 +1688,11 @@ func (r SpriteConfig) ToParams() SpriteConfigParams {
 
 // Image, resources, idle policy, and init.
 type SpriteConfigParams struct {
-	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `warm` (the default) warm-stops it; `suspend` suspends it, so the next request finds its processes as they were; `false` keeps it running until you stop it. Takes effect at the next cold start.
+	// What an idle Sprite does: one with no exec, shell, connection, or keep-awake lease open for `idle_timeout_ms`. `true` or `suspend` (the default) suspends it, so the next request finds its processes as they were; `warm` warm-stops it; `false` keeps it running until you stop it. One that cannot suspend, with an ephemeral disk, more than 16 GiB of memory, or in some cases a network policy, warm-stops instead. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	AutoIdle AutoIdle `json:"auto_idle,omitzero"`
 	// True gives the Sprite an ephemeral disk: every cold start rebuilds it from the image, and its writes stay on the host running it. The Sprite keeps its identity when its disk starts over. A warm stop keeps the disk. A cold stop, idle eviction to cold, a host release, or a platform re-home rebuilds it. `max_disk_gb` is its size: 20 GiB by default, at most 100 GiB. Such a Sprite has no checkpoints and cannot be restored or forked. Those requests fail with 409 `ephemeral_disk`. Default false. Fixed at creation.
 	EphemeralDisk Opt[bool] `json:"ephemeral_disk,omitzero"`
-	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. Takes effect at the next cold start.
+	// How long an idle Sprite stays running before it warm-stops or suspends, 10000 to 86400000. Null uses the default, 30000. A change applies right away to a running Sprite, and at the next start to a stopped one.
 	IdleTimeoutMs Opt[int64] `json:"idle_timeout_ms,omitzero"`
 	// Create only, never stored or returned: base64 of `USER:PASSWORD` or `USER:TOKEN` for a private image's registry (the `auth` value in ~/.docker/config.json). Makes `image_visibility` `private`, keeping the image to your organization.
 	ImageAuth Opt[string] `json:"image_auth,omitzero"`
@@ -1704,7 +1704,7 @@ type SpriteConfigParams struct {
 	MaxCPUs Opt[int64] `json:"max_cpus,omitzero"`
 	// Root filesystem in GiB, up to 1024 and no smaller than the image. Default 100. An ephemeral disk defaults to 20 and may be at most 100. Fixed at creation.
 	MaxDiskGb Opt[float64] `json:"max_disk_gb,omitzero"`
-	// Memory in GiB. Fractional values up to 32 are supported. Default 4.
+	// Memory in GiB. Fractional values up to 32 are supported. Default 8.
 	MaxRAMGb Opt[float64] `json:"max_ram_gb,omitzero"`
 }
 
@@ -1714,7 +1714,7 @@ type SpriteCreateParams struct {
 	Name string `json:"name"`
 	// URL access configuration
 	URLSettings URLSettingsRequest `json:"url_settings,omitzero"`
-	// Labels to assign to the sprite
+	// Labels to assign to the sprite. Each must start with a letter or digit and use only letters, digits, `_`, `.`, `:`, `=`, `/` and `-`, up to 128 bytes. Labels starting with `sprite.` or `sprite:` are reserved.
 	Labels Opt[[]string] `json:"labels,omitzero"`
 	// False creates the Sprite without starting it. Default true; create then returns once the Sprite is running, which can take minutes for a new image.
 	Start           Opt[bool]                `json:"start,omitzero"`
@@ -2052,7 +2052,7 @@ func (p SpriteStreamParams) query() url.Values {
 type SpriteUpdateParams struct {
 	// URL access configuration to update
 	URLSettings URLSettingsUpdateRequest `json:"url_settings,omitzero"`
-	// Replaces the labels. Restricted tokens cannot change labels.
+	// Replaces the labels. Restricted tokens cannot change labels. Each must start with a letter or digit and use only letters, digits, `_`, `.`, `:`, `=`, `/` and `-`, up to 128 bytes. Labels starting with `sprite.` or `sprite:` are reserved.
 	Labels Opt[[]string] `json:"labels,omitzero"`
 	// Labels to add to the current ones. Not with `labels`.
 	AddLabels Opt[[]string] `json:"add_labels,omitzero"`
@@ -2282,7 +2282,7 @@ type URLSettings struct {
 type URLSettingsRequest struct {
 	// Authentication type (default: sprite)
 	Auth URLAuth `json:"auth,omitempty"`
-	// Who may access a sprite-authenticated URL (default: admins)
+	// Who may access a sprite-authenticated URL (default: admins). Send it with `auth` `sprite`; without `auth` the request fails with `invalid_url_settings`.
 	PrivateAccess URLPrivateAccess `json:"private_access,omitempty"`
 }
 
@@ -2290,7 +2290,7 @@ type URLSettingsRequest struct {
 type URLSettingsUpdateRequest struct {
 	// Authentication type (default: sprite)
 	Auth URLAuth `json:"auth,omitempty"`
-	// Who may access a sprite-authenticated URL (default: admins)
+	// Who may access a sprite-authenticated URL (default: admins). Send it with `auth` `sprite`; without `auth` the request fails with `invalid_url_settings`.
 	PrivateAccess URLPrivateAccess `json:"private_access,omitempty"`
 	// Auth for named HTTP services, keyed by service name. Named services alone leave the `http` service's auth as it is.
 	Services Opt[map[string]ServiceURLSettingsParams] `json:"services,omitzero"`

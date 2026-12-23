@@ -81,6 +81,13 @@ func (c *Client) send(ctx context.Context, r request, opts []Option) (*http.Resp
 		Multiplier:          2,
 		MaxInterval:         8 * time.Second,
 	}}
+	client, timeout := cfg.client(), cfg.attemptTimeout(r)
+	if timeout > 0 && client.Timeout > 0 {
+		override := *client
+		override.Timeout = 0
+		client = &override
+	}
+
 	first := true
 	return backoff.Retry(
 		ctx,
@@ -103,15 +110,20 @@ func (c *Client) send(ctx context.Context, r request, opts []Option) (*http.Resp
 			}
 			first = false
 
-			resp, err := cfg.client().Do(req)
+			attempt, cancel := attemptContext(ctx, timeout)
+			resp, err := client.Do(req.WithContext(attempt))
 			var apiErr *Error
 			if err == nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
 				data, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 				resp.Body.Close()
 				apiErr = newError(resp, redact(data, req.Header, cfg), r.errors)
 			}
+			if err != nil || apiErr != nil {
+				cancel()
+			}
 			switch {
 			case err == nil && apiErr == nil:
+				resp.Body = cancelOnClose{resp.Body, cancel}
 				return resp, nil
 			case !retryable(req, resp, err, apiErr):
 				if apiErr != nil {
@@ -130,6 +142,43 @@ func (c *Client) send(ctx context.Context, r request, opts []Option) (*http.Resp
 		backoff.WithMaxTries(uint(max(cfg.maxRetries, 0))+1),
 		backoff.WithMaxElapsedTime(0),
 	)
+}
+
+// attemptTimeout returns how long each attempt at r may take, or 0 to leave that
+// to the HTTP client. Streams and uploads can take any amount of time.
+func (cfg config) attemptTimeout(r request) time.Duration {
+	_, upload := r.body.(io.Reader)
+	switch {
+	case upload || r.accept == "application/x-ndjson":
+		return 0
+	case cfg.timeout != nil:
+		return *cfg.timeout
+	case cfg.httpClient.Timeout > 0:
+		return 0
+	}
+
+	return defaultTimeout
+}
+
+// attemptContext returns ctx limited to timeout, or ctx itself if that is 0.
+func attemptContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout <= 0 {
+		return ctx, func() {}
+	}
+
+	return context.WithTimeout(ctx, timeout)
+}
+
+// cancelOnClose is a response body that releases its request's context.
+type cancelOnClose struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+// Close closes the body, then cancels the context.
+func (b cancelOnClose) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 // requestHeader returns the headers every request sends, with the first
