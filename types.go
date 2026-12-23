@@ -823,45 +823,10 @@ type ExecStatusEvent struct {
 	Status *string  `json:"status,omitempty"`
 }
 
-type FileWriteParams struct {
-	// Absolute path, or relative to `workingDir`.
-	Path string `json:"path"`
-	// Base for a relative `path`.
-	WorkingDir Opt[string] `json:"workingDir,omitzero"`
-	// Octal mode. Default `0644`.
-	Mode Opt[string] `json:"mode,omitzero"`
-	// Create missing directories. Default true.
-	MkdirParents Opt[bool] `json:"mkdirParents,omitzero"`
-}
-
-func (p FileWriteParams) query() url.Values {
-	q := url.Values{}
-	q.Set("path", p.Path)
-	if v, ok := p.WorkingDir.Get(); ok {
-		q.Set("workingDir", v)
-	}
-	if v, ok := p.Mode.Get(); ok {
-		q.Set("mode", v)
-	}
-	if v, ok := p.MkdirParents.Get(); ok {
-		q.Set("mkdirParents", strconv.FormatBool(v))
-	}
-	return q
-}
-
 // The final event: the new Sprite.
 type ForkEvent struct {
 	Sprite     *Sprite `json:"sprite,omitempty"`
 	SpriteName *string `json:"sprite_name,omitempty"`
-}
-
-// The written file.
-type FsWriteResponse struct {
-	// Octal, such as `0644`.
-	Mode string `json:"mode"`
-	Path string `json:"path"`
-	// Bytes written.
-	Size int64 `json:"size"`
 }
 
 // An imported OCI image.

@@ -2,7 +2,6 @@ package sprites
 
 import (
 	"context"
-	"io"
 	"iter"
 	"net/url"
 )
@@ -31,7 +30,6 @@ type SpritesService struct {
 	KeepAwake     *KeepAwakeService
 	Checkpoints   *CheckpointsService
 	Exec          *ExecService
-	Files         *FilesService
 	NetworkPolicy *NetworkPolicyService
 	Services      *ServicesService
 	Automations   *AutomationsService
@@ -529,35 +527,6 @@ func (s *ExecService) Kill(ctx context.Context, name string, sessionID string, p
 		return nil, err
 	}
 	return decodeJSON[ExecKillResponse](resp)
-}
-
-type FilesAPI interface {
-	Write(ctx context.Context, name string, params FileWriteParams, body io.Reader, opts ...Option) (*FsWriteResponse, error)
-}
-
-var _ FilesAPI = (*FilesService)(nil)
-
-type FilesService struct {
-	client *Client
-}
-
-// Write a file
-//
-// The body is the file's bytes. Send `Content-Type: application/octet-stream`; another type may be parsed as a form and the file written empty. Starts a stopped Sprite. If the provider connection closes before the result arrives, answers 503 `control_plane_unavailable`. The write may have partially or fully completed; verify the file's state before retrying. Answers 429 `concurrency_limited` with a `Retry-After` header when the Sprite has too many writes in progress at once (about 16); the file is unchanged, so send it again.
-func (s *FilesService) Write(ctx context.Context, name string, params FileWriteParams, body io.Reader, opts ...Option) (*FsWriteResponse, error) {
-	resp, err := s.client.send(ctx, request{
-		method:      "PUT",
-		path:        "/sprites/" + url.PathEscape(name) + "/fs/write",
-		query:       params.query(),
-		body:        body,
-		contentType: "application/octet-stream",
-		accept:      "application/json",
-		security:    []string{"bearerAuth"},
-	}, opts)
-	if err != nil {
-		return nil, err
-	}
-	return decodeJSON[FsWriteResponse](resp)
 }
 
 type NetworkPolicyAPI interface {
