@@ -19,7 +19,7 @@ type Client struct {
 
 func NewClient(opts ...Option) *Client {
 	c := &Client{config: newConfig(defaultBaseURL, opts)}
-	c.Sprites = &SpritesService{client: c, KeepAwake: &KeepAwakeService{client: c}, Checkpoints: &CheckpointsService{client: c}, Exec: &ExecService{client: c}, Files: &FilesService{client: c}, NetworkPolicy: &NetworkPolicyService{client: c}, Services: &ServicesService{client: c}, Automations: &AutomationsService{client: c}, ServiceGrants: &SpriteServiceGrantsService{client: c}}
+	c.Sprites = &SpritesService{client: c, KeepAwake: &KeepAwakeService{client: c}, Checkpoints: &CheckpointsService{client: c}, Exec: &ExecService{client: c}, NetworkPolicy: &NetworkPolicyService{client: c}, Services: &ServicesService{client: c}, Automations: &AutomationsService{client: c}, ServiceGrants: &SpriteServiceGrantsService{client: c}}
 	c.Changefeed = &ChangefeedService{client: c}
 	c.ServiceGrants = &ServiceGrantsService{client: c}
 	c.Connectors = &ConnectorsService{client: c}
